@@ -7032,6 +7032,7 @@ function Prism:CreateWindow(opts)
     self._rimStroke.Parent = edgeFrame(2)
     self._rimGradient = new("UIGradient", { Rotation = 90, Parent = self._rimStroke })
     self:SetBorderStyle(opts.BorderStyle or "Clean")
+    if opts.Mascot then self:SetMascot(opts.Mascot) end
     self.GroupBorder = table.find(Prism.GroupBorders, opts.GroupBorder) and opts.GroupBorder or "Default"
     self.GroupBorderThickness = math.clamp(math.floor(tonumber(opts.GroupBorderThickness) or 1), 1, 3)
 
@@ -7539,6 +7540,111 @@ function Window:SetGroupBorder(style, thickness)
     if style and table.find(Prism.GroupBorders, style) then self.GroupBorder = style end
     if tonumber(thickness) then self.GroupBorderThickness = math.clamp(math.floor(tonumber(thickness)), 1, 3) end
     for card in pairs(self._cards or {}) do self:_styleCard(card) end
+end
+
+-- ============================================================================
+--  MASCOT
+-- ============================================================================
+--  A character image perched on the window's top edge, legs hanging over
+--  the front.
+--
+--  Window:SetMascot{
+--      Image  = "rbxassetid://123"          -- uploaded image, or
+--             | "https://.../mascot.png"    -- PNG link: downloaded once, cached in
+--                                           -- <RootFolder>/Assets, shown via getcustomasset
+--             | "Bishop Hub/Assets/x.png",  -- a file in the executor workspace
+--      Width  = 130,     -- pixels at 100 % scale
+--      Aspect = 1.33,    -- image height / width (1.33 for 1088x1446)
+--      Seat   = 0.64,    -- 0-1 down the image: this line sits on the window's top edge
+--      X      = 18,      -- distance from the window's left (or right) edge
+--      Y      = 0,       -- nudge up (-) or down (+)
+--      Side   = "Left",  -- "Left" | "Right"
+--      Transparency = 0,
+--  }
+--  Window:SetMascot(nil) removes it; Window:ShowMascot(false) hides it.
+--  It never takes clicks: whatever is under the legs still works.
+-- ============================================================================
+do
+    -- Short stable id for a link, so each one caches to its own file.
+    local function linkId(s)
+        local h = 5381
+        for i = 1, #s do h = (h * 33 + string.byte(s, i)) % 4294967296 end
+        return string.format("%08x", h)
+    end
+
+    -- An image source to something an ImageLabel can show. May yield.
+    local function resolveImage(win, src)
+        src = tostring(src or "")
+        if src == "" then return nil end
+        if string.match(src, "^rbxasset") or string.match(src, "^rbxthumb") or string.match(src, "^rbxhttp") then return src end
+        if string.match(src, "^%d+$") then return "rbxassetid://" .. src end
+        local getAsset = getcustomasset or getsynasset
+        if not (getAsset and canUseFiles()) then
+            warn("[Prism] mascot: this executor can't load local images; use an rbxassetid instead")
+            return nil
+        end
+        local path = src
+        if string.match(src, "^https?://") then
+            local folder = (win.RootFolder or DEFAULT_ROOT) .. "/Assets"
+            local ext = string.match(src, "%.(%a+)[^/]*$") or "png"
+            path = folder .. "/mascot-" .. linkId(src) .. "." .. string.lower(ext)
+            if not isfile(path) then
+                local ok, body = pcall(function() return game:HttpGet(src) end)
+                if not ok or type(body) ~= "string" or #body < 64 then
+                    warn("[Prism] mascot: couldn't download " .. src)
+                    return nil
+                end
+                ensureFolder(folder)
+                writefile(path, body)
+            end
+        elseif not isfile(path) then
+            warn("[Prism] mascot: no file at " .. path)
+            return nil
+        end
+        local ok, id = pcall(getAsset, path)
+        return ok and id or nil
+    end
+
+    function Window:SetMascot(opts)
+        if self._mascot then
+            self._mascot:Destroy()
+            self._mascot = nil
+        end
+        self.MascotOptions = opts
+        if type(opts) ~= "table" or not opts.Image then return end
+
+        local width = tonumber(opts.Width) or 130
+        local aspect = tonumber(opts.Aspect) or 1.33
+        local seat = math.clamp(tonumber(opts.Seat) or 0.64, 0, 1)
+        local x, y = tonumber(opts.X) or 18, tonumber(opts.Y) or 0
+        local right = opts.Side == "Right"
+        local img = new("ImageLabel", {
+            Name = "PrismMascot",
+            AnchorPoint = Vector2.new(right and 1 or 0, seat),
+            Position = right and UDim2.new(1, -x, 0, y) or UDim2.new(0, x, 0, y),
+            Size = UDim2.fromOffset(width, math.floor(width * aspect + 0.5)),
+            BackgroundTransparency = 1,
+            Image = "",
+            ImageTransparency = 1,
+            ScaleType = Enum.ScaleType.Fit,
+            Active = false,
+            Visible = self._mascotHidden ~= true,
+            ZIndex = 40,
+            Parent = self.Root,
+        })
+        self._mascot = img
+        task.spawn(function()
+            local id = resolveImage(self, opts.Image)
+            if not (id and img.Parent) then return end
+            img.Image = id
+            tween(img, 0.4, { ImageTransparency = tonumber(opts.Transparency) or 0 })
+        end)
+    end
+
+    function Window:ShowMascot(on)
+        self._mascotHidden = not on
+        if self._mascot then self._mascot.Visible = on and true or false end
+    end
 end
 
 -- Window background opacity, 0..1. Lower values let the game show through
@@ -10180,6 +10286,16 @@ function Window:SettingsTab(opts)
         Flag = "Prism_GroupBorderSize",
         Callback = function(v) self:SetGroupBorder(nil, v) end,
     })
+    if self.MascotOptions then
+        look:Toggle({
+            Name = "Show mascot",
+            HideFromList = true,
+            Description = "The character sitting on the window's edge.",
+            Default = true,
+            Flag = "Prism_Mascot",
+            Callback = function(on) self:ShowMascot(on) end,
+        })
+    end
     look:Button({
         Name = "Reset appearance",
         Icon = "rotate-ccw",
