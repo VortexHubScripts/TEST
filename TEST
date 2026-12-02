@@ -1329,6 +1329,9 @@ local function findPreset(name)
     for _, p in ipairs(THEME_PRESETS) do
         if p.Name == name then return p end
     end
+    -- Themes saved from the Theme studio (<RootFolder>/Themes).
+    local custom = Prism._customThemes
+    return custom and custom[name]
 end
 
 function Prism:SetTheme(preset)
@@ -1352,6 +1355,7 @@ function Prism:SetTheme(preset)
         for gui in pairs(Prism._roots) do
             if gui.Parent then
                 for _, inst in ipairs(gui:GetDescendants()) do
+                    if inst:GetAttribute("PrismFixed") then continue end
                     for _, spec in ipairs(THEMED_PROPS) do
                         if inst:IsA(spec[1]) then
                             local ok, current = pcall(function() return inst[spec[2]] end)
@@ -1505,7 +1509,11 @@ end
 --  Design space is 120x120: the source image times 0.1, bishop axis at
 --  x = 60. Scale it with the holder's UIScale.
 -- ============================================================================
-local LOGO_SIZE = 120
+-- Scoped: Luau allows 200 locals per function, and the main chunk is
+-- close. Only the names used later are declared outside.
+local LOGO_SIZE, RING_CENTER, RING_OUTER, LOGO_RADIUS, LOGO_SMALL_PX, WHITE, buildLogo
+do
+LOGO_SIZE = 120
 local LOGO_AXIS = 60
 
 local LOGO_SUB = 10
@@ -1548,8 +1556,9 @@ local LOGO_FACETS = {
 -- The ring. Angles are degrees clockwise from straight up. Each side lists
 -- its arcs in drawing order, bottom tip first, so the rim climbs up both
 -- sides towards the finial.
-local RING_CENTER = Vector2.new(60, 55.6)
-local RING_OUTER, RING_INNER = 54.5, 46
+RING_CENTER = Vector2.new(60, 55.6)
+local RING_INNER
+RING_OUTER, RING_INNER = 54.5, 46
 local RING_STEP = 3 -- degrees per segment
 local RING_SIDES = {
     { Side = -1, Color = rgb(252, 253, 253), Arcs = { { -142.2, -94.6 }, { -88.1, -13.7 } } },
@@ -1558,7 +1567,7 @@ local RING_SIDES = {
 local RING_START, RING_END = 142.2, 13.7 -- |angle| at the tips
 
 -- The window's socket is a circle this big.
-local LOGO_RADIUS = RING_OUTER
+LOGO_RADIUS = RING_OUTER
 
 -- The shadow half is near black, which vanishes on Prism's dark surfaces.
 -- Shadow tones are lifted onto [SHADOW_FLOOR, 255] so its silhouette still
@@ -1573,7 +1582,7 @@ end
 -- slot, watermark, pills): the ring folds away so the bishop gets the room,
 -- the shadow half is lifted further so it still reads at that size, and the
 -- glint is left off. Build with Small = true / false to force either form.
-local LOGO_SMALL_PX = 64
+LOGO_SMALL_PX = 64
 local SHADOW_FLOOR_SMALL = 78
 
 -- Facets are grown this far past their edges so neighbours overlap and no
@@ -1582,7 +1591,7 @@ local FACET_BLEED = 0.4
 -- Width of the anti-aliased ramp along each cut edge. Design units.
 local FACET_SOFT = 0.45
 
-local WHITE = Color3.new(1, 1, 1)
+WHITE = Color3.new(1, 1, 1)
 
 -- Split a triangle into right triangles { corner, end, end } at the foot of
 -- the altitude onto its longest side.
@@ -1641,7 +1650,7 @@ local function sheenKey(p)
     return (p.X + (LOGO_SIZE - p.Y)) / (LOGO_SIZE * 2)
 end
 
-local function buildLogo(parent, opts)
+function buildLogo(parent, opts)
     opts = opts or {}
     local hidden = opts.Hidden
     local startT = hidden and 1 or 0
@@ -2036,6 +2045,8 @@ end
 
 Prism.BuildLogo = buildLogo
 
+end
+
 -- ============================================================================
 --  NOTIFICATIONS
 -- ============================================================================
@@ -2043,7 +2054,9 @@ Prism.BuildLogo = buildLogo
 --                "Error", Icon, Duration = 4 }
 --  Click a notification to dismiss it early.
 -- ============================================================================
-local notifyGui, notifyHolder
+local notifyGui
+do
+local notifyHolder
 
 local NOTIFY_TYPES = {
     Info    = { Icon = "info",           Color = function() return Theme.Accent end },
@@ -2639,6 +2652,8 @@ showToast = function(handle)
         tween(cardStroke, 0.15, { Color = Theme.Outline, Transparency = 0.9 })
         tween(x, 0.15, { ImageTransparency = 0.7 })
     end)
+end
+
 end
 
 -- ============================================================================
@@ -5313,6 +5328,7 @@ local function sectionCard(column, window)
             BackgroundTransparency = 1,
             Parent = card,
         }, { new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }) })
+        if window and window._registerCard then window:_registerCard(card, classic and "Solid" or "None") end
         return stack, card
     end
 
@@ -5328,6 +5344,7 @@ local function sectionCard(column, window)
         outline(),
         new("UIGradient", { Rotation = 90, Color = ColorSequence.new(WHITE, Color3.fromRGB(196, 196, 206)) }),
     })
+    if window and window._registerCard then window:_registerCard(card, "Subtle") end
 
     -- Spotlight layer. It has a UIListLayout so the big glow circles can't
     -- grow the card (see LAYOUT RULE); circles hang off a zero-size anchor.
@@ -7015,6 +7032,8 @@ function Prism:CreateWindow(opts)
     self._rimStroke.Parent = edgeFrame(2)
     self._rimGradient = new("UIGradient", { Rotation = 90, Parent = self._rimStroke })
     self:SetBorderStyle(opts.BorderStyle or "Clean")
+    self.GroupBorder = table.find(Prism.GroupBorders, opts.GroupBorder) and opts.GroupBorder or "Default"
+    self.GroupBorderThickness = math.clamp(math.floor(tonumber(opts.GroupBorderThickness) or 1), 1, 3)
 
     -- Resize grip, bottom-right. The window grows down and right; its top-left
     -- corner stays put.
@@ -7258,7 +7277,10 @@ function Window:SetVisible(visible, viaPill)
     local pill = self._pill
     self:_applyBlur()
     -- Overlays are draggable only while the menu is open.
-    if not visible then self:_closeBindMenu() end
+    if not visible then
+        self:_closeBindMenu()
+        self:CloseThemeStudio()
+    end
     self:_updateOverlayEdit()
 
     if visible then
@@ -7449,6 +7471,74 @@ function Window:SetBorderStyle(style)
         g.Rotation = 90
         g.Transparency = rimSequence({ { 0, 0.5 }, { 0.25, 0.72 }, { 1, 0.78 } })
     end
+end
+
+--  Window:SetGroupBorder(style, thickness)
+--    Border around every section / groupbox card.
+--    "Default"  the layout's own look (Bishop: faint edge, Linoria: solid
+--               edge, Compkiller: none)
+--    "Subtle"   faint edge          "Solid"  clear edge
+--    "Accent"   accent colour       "None"   no edge
+--    thickness  1-3 pixels (optional, keeps the current one when left out)
+--  Compkiller sections have no box, so a border there also adds a little
+--  inner padding to keep the rows off the edge.
+Prism.GroupBorders = { "Default", "Subtle", "Solid", "Accent", "None" }
+
+function Window:_registerCard(card, default)
+    self._cards = self._cards or setmetatable({}, { __mode = "k" })
+    local s = card:FindFirstChildOfClass("UIStroke")
+    if not s then
+        s = stroke(Theme.Outline, 1, 1)
+        s.Parent = card
+    end
+    local bare = card.BackgroundTransparency >= 1
+    if bare and not card:FindFirstChildOfClass("UICorner") then corner(6).Parent = card end
+    self._cards[card] = { Stroke = s, Default = default, Bare = bare }
+    self:_styleCard(card)
+end
+
+function Window:_styleCard(card)
+    local info = self._cards and self._cards[card]
+    if not info then return end
+    local s = info.Stroke
+    if not (s.Parent and card.Parent) then
+        self._cards[card] = nil
+        return
+    end
+    local style = self.GroupBorder or "Default"
+    if style == "Default" then style = info.Default end
+    accentProps[s] = nil
+    s.Thickness = self.GroupBorderThickness or 1
+    if style == "Accent" then
+        bindAccent(s, "Color")
+        s.Transparency = 0.35
+    elseif style == "Solid" then
+        s.Color = Theme.Stroke
+        s.Transparency = 0
+    elseif style == "Subtle" then
+        s.Color = Theme.Outline
+        s.Transparency = Theme.OutlineTransparency
+    else
+        s.Transparency = 1
+    end
+    -- Bare cards (Compkiller) get room inside a visible border.
+    if info.Bare then
+        local pad = card:FindFirstChild("PrismGroupPad")
+        local want = style ~= "None"
+        if want and not pad then
+            pad = padding(6, 6, 6, 6)
+            pad.Name = "PrismGroupPad"
+            pad.Parent = card
+        elseif not want and pad then
+            pad:Destroy()
+        end
+    end
+end
+
+function Window:SetGroupBorder(style, thickness)
+    if style and table.find(Prism.GroupBorders, style) then self.GroupBorder = style end
+    if tonumber(thickness) then self.GroupBorderThickness = math.clamp(math.floor(tonumber(thickness)), 1, 3) end
+    for card in pairs(self._cards or {}) do self:_styleCard(card) end
 end
 
 -- Window background opacity, 0..1. Lower values let the game show through
@@ -9165,6 +9255,814 @@ function Window:ListConfigs()
 end
 
 -- ============================================================================
+--  THEME STUDIO
+-- ============================================================================
+--  Window:OpenThemeStudio() / :CloseThemeStudio() / :ToggleThemeStudio()
+--  A floating panel over the window with every colour setting in one place.
+--  Changes show live on the window behind it; drag the panel by its header.
+--    Presets     click a card to switch theme
+--    Accent      colour picker plus quick swatches
+--    Palette     each of the ten theme colours
+--    Accent tint washes the backgrounds with the accent's hue
+--    Look        font, opacity, blur, window and group borders (the same
+--                settings as Settings -> Appearance, kept in sync)
+--    My themes   save the current colours under a name, apply, delete
+--    Share       copy the theme as a code, or paste one in
+--  Saved themes live in <RootFolder>/Themes/<name>.json and show up in the
+--  Theme dropdown, so configs that pick one keep working. Editing a colour
+--  saves the result as "Custom" so it survives a restart.
+--  Prism:GetThemeColors() -> { Name, Accent, Background, Surface, ... }
+-- ============================================================================
+local loadCustomThemes, themeNameList
+do
+local THEME_LABELS = {
+    Background = "Background", Surface = "Cards", Element = "Elements",
+    ElementHover = "Element hover", ElementPress = "Element pressed",
+    Input = "Inputs", Stroke = "Lines", Text = "Text", SubText = "Secondary text", Muted = "Muted text",
+}
+local QUICK_ACCENTS = {
+    rgb(238, 238, 238), rgb(228, 52, 64), rgb(251, 146, 60), rgb(250, 204, 21), rgb(74, 222, 128),
+    rgb(94, 234, 212), rgb(96, 165, 255), rgb(150, 122, 255), rgb(244, 114, 182),
+}
+local THEME_CODE_PREFIX = "PRISMTHEME:"
+
+Prism._customThemes = Prism._customThemes or {}
+
+-- Colours that never follow a theme switch (preset previews, swatches).
+local function fixedColor(inst)
+    inst:SetAttribute("PrismFixed", true)
+    return inst
+end
+
+function Prism:GetThemeColors()
+    local t = { Name = Prism.CurrentTheme, Accent = Theme.Accent }
+    for _, k in ipairs(THEME_KEYS) do t[k] = Theme[k] end
+    return t
+end
+
+local function themeToData(t)
+    local d = { Name = t.Name }
+    for _, k in ipairs(THEME_KEYS) do
+        if typeof(t[k]) == "Color3" then d[k] = t[k]:ToHex() end
+    end
+    if typeof(t.Accent) == "Color3" then d.Accent = t.Accent:ToHex() end
+    return d
+end
+
+local function hexColor(v)
+    if type(v) ~= "string" then return nil end
+    v = string.gsub(v, "^#", "")
+    if not string.match(v, "^%x%x%x%x%x%x$") then return nil end
+    return Color3.fromRGB(tonumber(string.sub(v, 1, 2), 16), tonumber(string.sub(v, 3, 4), 16), tonumber(string.sub(v, 5, 6), 16))
+end
+
+-- Every palette colour is required; the accent is optional.
+local function themeFromData(d)
+    if type(d) ~= "table" then return nil end
+    local t = { Name = type(d.Name) == "string" and d.Name or "Custom" }
+    for _, k in ipairs(THEME_KEYS) do
+        t[k] = hexColor(d[k])
+        if not t[k] then return nil end
+    end
+    t.Accent = hexColor(d.Accent)
+    return t
+end
+
+local function themesFolder(win)
+    return (win.RootFolder or DEFAULT_ROOT) .. "/Themes"
+end
+
+function loadCustomThemes(win)
+    table.clear(Prism._customThemes)
+    if not canUseFiles() then return end
+    pcall(function()
+        local folder = themesFolder(win)
+        if not isfolder(folder) then return end
+        for _, path in ipairs(listfiles(folder)) do
+            local name = string.match(path, "([^/\\]+)%.json$")
+            if name then
+                local ok, d = pcall(function() return HttpService:JSONDecode(readfile(path)) end)
+                local t = ok and themeFromData(d)
+                if t then
+                    t.Name = name
+                    Prism._customThemes[name] = t
+                end
+            end
+        end
+    end)
+end
+
+local function saveThemeFile(win, name, t)
+    Prism._customThemes[name] = t
+    if not canUseFiles() then return false end
+    return pcall(function()
+        ensureFolder(themesFolder(win))
+        writefile(themesFolder(win) .. "/" .. name .. ".json", HttpService:JSONEncode(themeToData(t)))
+    end)
+end
+
+local function deleteThemeFile(win, name)
+    Prism._customThemes[name] = nil
+    if not canUseFiles() then return end
+    pcall(function()
+        local path = themesFolder(win) .. "/" .. name .. ".json"
+        if isfile(path) then delfile(path) end
+    end)
+end
+
+local function isPresetName(name)
+    for _, p in ipairs(THEME_PRESETS) do
+        if p.Name == name then return true end
+    end
+    return false
+end
+
+-- Presets first, then saved themes A-Z.
+function themeNameList()
+    local names = {}
+    for _, p in ipairs(THEME_PRESETS) do table.insert(names, p.Name) end
+    local custom = {}
+    for name in pairs(Prism._customThemes) do
+        if not isPresetName(name) then table.insert(custom, name) end
+    end
+    table.sort(custom)
+    for _, n in ipairs(custom) do table.insert(names, n) end
+    return names
+end
+
+local function refreshThemeDropdown()
+    local dd = Prism.Flags.Prism_Theme
+    if dd and dd.Refresh then pcall(dd.Refresh, dd, themeNameList(), true) end
+end
+
+-- SetTheme swaps colours by exact match, so two palette colours must never
+-- be equal (they could never be told apart again), and none may be pure
+-- white or black (fixed UI uses those). Clashing new colours are nudged one
+-- step toward grey, which looks the same.
+local function distinctPalette(changes)
+    local used = { ["255,255,255"] = true, ["0,0,0"] = true }
+    for _, k in ipairs(THEME_KEYS) do
+        if not changes[k] then used[colorKey(Theme[k])] = true end
+    end
+    local out = {}
+    for _, k in ipairs(THEME_KEYS) do
+        local c = changes[k]
+        if c then
+            local tries = 0
+            while used[colorKey(c)] and tries < 24 do
+                local r, g, b = math.floor(c.R * 255 + 0.5), math.floor(c.G * 255 + 0.5), math.floor(c.B * 255 + 0.5)
+                local d = (r + g + b) / 3 > 127 and -1 or 1
+                c = Color3.fromRGB(math.clamp(r + d, 0, 255), math.clamp(g + d, 0, 255), math.clamp(b + d, 0, 255))
+                tries += 1
+            end
+            used[colorKey(c)] = true
+            out[k] = c
+        end
+    end
+    return out
+end
+
+-- The base palette washed with the accent's hue. amount 0..1.
+local function tintedPalette(base, accent, amount)
+    local h = accent:ToHSV()
+    local out = {}
+    for _, k in ipairs(THEME_KEYS) do
+        local c = base[k]
+        local _, _, v = c:ToHSV()
+        local isText = k == "Text" or k == "SubText" or k == "Muted"
+        out[k] = c:Lerp(Color3.fromHSV(h, isText and 0.15 or 0.5, v), amount)
+    end
+    return out
+end
+
+-- Set a Prism_* setting through its Settings control when there is one, so
+-- both stay in sync; otherwise call the window directly.
+local function setFlag(flag, value, fallback)
+    local el = Prism.Flags[flag]
+    if el and el.Set then
+        el:Set(value)
+    elseif fallback then
+        fallback(value)
+    end
+end
+
+-- Saves the current colours as "Custom" and points the Theme setting at it.
+function Window:_markCustomTheme()
+    local t = Prism:GetThemeColors()
+    t.Name = "Custom"
+    Prism.CurrentTheme = "Custom"
+    saveThemeFile(self, "Custom", t)
+    refreshThemeDropdown()
+    local themeFlag = Prism.Flags.Prism_Theme
+    if themeFlag then themeFlag:Set("Custom", true) end
+end
+
+-- Applies palette changes ({ Key = Color3 }) and remembers them as Custom.
+function Window:_applyPalette(changes)
+    local preset = distinctPalette(changes)
+    if next(preset) == nil then return end
+    preset.Name = "Custom"
+    Prism:SetTheme(preset)
+    self:_markCustomTheme()
+end
+
+function Window:CloseThemeStudio()
+    local st = self._studio
+    if not (st and st.Frame.Parent and st.Frame.Visible) then return end
+    tween(st.Scale, 0.12, { Scale = st.Scale.Scale * 0.96 })
+    task.delay(0.12, function()
+        if self._studio == st and not st.Open then st.Frame.Visible = false end
+    end)
+    st.Open = false
+end
+
+function Window:ToggleThemeStudio()
+    local st = self._studio
+    if st and st.Open and st.Frame.Parent then
+        self:CloseThemeStudio()
+    else
+        self:OpenThemeStudio()
+    end
+end
+
+function Window:OpenThemeStudio()
+    if not self.Visible then self:SetVisible(true) end
+    self:_closeBindMenu()
+    local st = self._studio
+    if not (st and st.Frame.Parent) then
+        st = self:_buildThemeStudio()
+        self._studio = st
+    end
+    st.Sync()
+    local s = self:_layoutScale()
+    if not st.Placed then
+        -- First open: centred over the window. After that it stays where
+        -- the user dragged it.
+        local root = self.Root
+        st.Frame.Position = UDim2.fromOffset(
+            root.AbsolutePosition.X + root.AbsoluteSize.X / 2,
+            root.AbsolutePosition.Y + root.AbsoluteSize.Y / 2
+        )
+        st.Placed = true
+    end
+    st.Frame.Visible = true
+    st.Open = true
+    st.Scale.Scale = s * 0.95
+    tween(st.Scale, 0.25, { Scale = s }, Enum.EasingStyle.Back)
+end
+
+function Window:_buildThemeStudio()
+    local WIDTH, HEIGHT = 560, 440
+    local window = self
+    -- Elements built here are the studio's own: keep them out of search,
+    -- the keybind list and the active modules list.
+    local indexCount, bindCount = #self._index, #self._bindables
+
+    local frame = new("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Size = UDim2.fromOffset(WIDTH, math.min(HEIGHT, (self._height or HEIGHT) + 20)),
+        BackgroundColor3 = Theme.Background,
+        BorderSizePixel = 0,
+        Active = true,
+        Visible = false,
+        ZIndex = 45,
+        Parent = self.Gui,
+    }, { corner(10), outline(0.8) })
+    local scale = new("UIScale", { Scale = 1, Parent = frame })
+
+    -- Header: drag handle, title, reset and close.
+    local header = new("Frame", {
+        Size = UDim2.new(1, 0, 0, 46),
+        BackgroundTransparency = 1,
+        Active = true,
+        Parent = frame,
+    })
+    local badge = new("Frame", {
+        Position = UDim2.fromOffset(12, 9),
+        Size = UDim2.fromOffset(28, 28),
+        BackgroundTransparency = 0.85,
+        BorderSizePixel = 0,
+        Parent = header,
+    }, { corner(7) })
+    bindAccent(badge, "BackgroundColor3")
+    bindAccent(icon("palette", 15, Theme.Accent, {
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(0.5, 0.5),
+        Parent = badge,
+    }), "ImageColor3")
+    new("TextLabel", {
+        Position = UDim2.fromOffset(50, 8),
+        Size = UDim2.new(1, -140, 0, 16),
+        BackgroundTransparency = 1,
+        FontFace = Fonts.SemiBold,
+        Text = "Theme studio",
+        TextColor3 = Theme.Text,
+        TextSize = 14,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = header,
+    })
+    local subtitle = new("TextLabel", {
+        Position = UDim2.fromOffset(50, 25),
+        Size = UDim2.new(1, -140, 0, 13),
+        BackgroundTransparency = 1,
+        FontFace = Fonts.Regular,
+        Text = "",
+        TextColor3 = Theme.Muted,
+        TextSize = 11,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = header,
+    })
+    local function headerButton(iconName, x, tip, onClick)
+        local b = new("TextButton", {
+            AnchorPoint = Vector2.new(1, 0.5),
+            Position = UDim2.new(1, x, 0.5, 0),
+            Size = UDim2.fromOffset(28, 28),
+            BackgroundColor3 = Theme.Element,
+            BackgroundTransparency = 1,
+            AutoButtonColor = false,
+            Text = "",
+            Parent = header,
+        }, { corner(6) })
+        local glyph = icon(iconName, 14, Theme.SubText, {
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(0.5, 0.5),
+            Parent = b,
+        })
+        b.MouseEnter:Connect(function()
+            tween(b, 0.12, { BackgroundTransparency = 0 })
+            tween(glyph, 0.12, { ImageColor3 = Theme.Text })
+            window:_showTooltip(tip)
+        end)
+        b.MouseLeave:Connect(function()
+            tween(b, 0.12, { BackgroundTransparency = 1 })
+            tween(glyph, 0.12, { ImageColor3 = Theme.SubText })
+            window:_hideTooltip()
+        end)
+        b.MouseButton1Click:Connect(onClick)
+        return b
+    end
+    headerButton("x", -10, "Close (Esc)", function() window:_hideTooltip() window:CloseThemeStudio() end)
+    new("Frame", {
+        Position = UDim2.fromOffset(0, 46),
+        Size = UDim2.new(1, 0, 0, 1),
+        BackgroundColor3 = Theme.Outline,
+        BackgroundTransparency = Theme.OutlineTransparency,
+        BorderSizePixel = 0,
+        Parent = frame,
+    })
+    local conns = {}
+    makeDraggable(header, frame, conns)
+    for _, c in ipairs(conns) do table.insert(self._conns, c) end
+
+    -- Body: two scrolling columns of cards.
+    local body = new("ScrollingFrame", {
+        Position = UDim2.fromOffset(0, 47),
+        Size = UDim2.new(1, 0, 1, -47),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        CanvasSize = UDim2.new(),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        ScrollBarThickness = 3,
+        ScrollBarImageColor3 = Theme.Stroke,
+        ScrollingDirection = Enum.ScrollingDirection.Y,
+        Parent = frame,
+    }, { padding(10, 10, 10, 10) })
+    local function column(x)
+        return new("Frame", {
+            Position = UDim2.new(x, x == 0 and 0 or 5, 0, 0),
+            Size = UDim2.new(0.5, -5, 0, 0),
+            AutomaticSize = Enum.AutomaticSize.Y,
+            BackgroundTransparency = 1,
+            Parent = body,
+        }, { new("UIListLayout", { Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder }) })
+    end
+    local left, right = column(0), column(0.5)
+
+    local cardCount = 0
+    local function card(parent, name, iconName)
+        cardCount += 1
+        local c = new("Frame", {
+            Size = UDim2.new(1, 0, 0, 0),
+            AutomaticSize = Enum.AutomaticSize.Y,
+            BackgroundColor3 = Theme.Surface,
+            BorderSizePixel = 0,
+            LayoutOrder = cardCount,
+            Parent = parent,
+        }, {
+            corner(8),
+            outline(),
+            new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }),
+        })
+        local head = new("Frame", {
+            Size = UDim2.new(1, 0, 0, 28),
+            BackgroundTransparency = 1,
+            LayoutOrder = 1,
+            Parent = c,
+        })
+        bindAccent(icon(iconName, 12, Theme.Accent, {
+            AnchorPoint = Vector2.new(0, 0.5),
+            Position = UDim2.new(0, 10, 0.5, 0),
+            Parent = head,
+        }), "ImageColor3")
+        new("TextLabel", {
+            Position = UDim2.fromOffset(28, 0),
+            Size = UDim2.new(1, -36, 1, 0),
+            BackgroundTransparency = 1,
+            FontFace = Fonts.SemiBold,
+            Text = name,
+            TextColor3 = Theme.Text,
+            TextSize = 12,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            Parent = head,
+        })
+        cardLine(c, 2)
+        local inner = sectionBody(c, 3)
+        -- A plain Section over the card, so every element type works here.
+        return setmetatable({
+            Container = inner,
+            Window = window,
+            Name = name,
+            Collapsed = false,
+            SetCollapsed = function() end,
+            _order = 0,
+        }, Section)
+    end
+
+    local st = { Frame = frame, Scale = scale, Open = false }
+    local syncers = {}
+    local function onSync(fn) table.insert(syncers, fn) end
+
+    -- The palette the tint starts from: the preset picked last.
+    local function currentBase()
+        return findPreset(Prism.CurrentTheme) or Prism:GetThemeColors()
+    end
+    st.Base = currentBase()
+
+    -- Presets ----------------------------------------------------------------
+    local presets = card(left, "Presets", "layers")
+    local grid = new("Frame", {
+        Size = UDim2.new(1, 0, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+        BackgroundTransparency = 1,
+        LayoutOrder = presets:_nextOrder(),
+        Parent = presets.Container,
+    }, {
+        padding(4, 4, 4, 4),
+        new("UIGridLayout", {
+            CellSize = UDim2.new(1 / 3, -4, 0, 46),
+            CellPadding = UDim2.fromOffset(6, 6),
+            SortOrder = Enum.SortOrder.LayoutOrder,
+        }),
+    })
+    local presetCards = {}
+    for i, p in ipairs(THEME_PRESETS) do
+        local b = fixedColor(new("TextButton", {
+            BackgroundColor3 = p.Background,
+            AutoButtonColor = false,
+            Text = "",
+            LayoutOrder = i,
+            Parent = grid,
+        }, { corner(6) }))
+        local edge = fixedColor(stroke(p.Stroke, 1, 0))
+        edge.Parent = b
+        -- Surface, element and accent chips.
+        for j, key in ipairs({ "Surface", "Element", "Accent" }) do
+            fixedColor(new("Frame", {
+                Position = UDim2.fromOffset(8 + (j - 1) * 16, 8),
+                Size = UDim2.fromOffset(12, 12),
+                BackgroundColor3 = p[key],
+                BorderSizePixel = 0,
+                Parent = b,
+            }, { corner("full") }))
+        end
+        fixedColor(new("TextLabel", {
+            Position = UDim2.fromOffset(8, 24),
+            Size = UDim2.new(1, -12, 0, 14),
+            BackgroundTransparency = 1,
+            FontFace = Fonts.Medium,
+            Text = p.Name,
+            TextColor3 = p.Text,
+            TextSize = 11,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            Parent = b,
+        }))
+        b.MouseButton1Click:Connect(function()
+            playSound("Click")
+            st.Base = p
+            setFlag("Prism_Theme", p.Name, function(n) Prism:SetTheme(n) end)
+            st.Sync()
+        end)
+        presetCards[p.Name] = { Button = b, Edge = edge, Preset = p }
+    end
+    onSync(function()
+        for name, pc in pairs(presetCards) do
+            local on = name == Prism.CurrentTheme
+            pc.Edge.Color = on and Theme.Accent or pc.Preset.Stroke
+            pc.Edge.Thickness = on and 2 or 1
+        end
+    end)
+
+    -- Accent -----------------------------------------------------------------
+    local accentCard = card(left, "Accent", "droplet")
+    local accentPicker = accentCard:ColorPicker({
+        Name = "Accent colour",
+        Description = "Highlights, toggles, sliders and the logo.",
+        Default = Theme.Accent,
+        Callback = function(c)
+            setFlag("Prism_Accent", c, function(v) Prism:SetAccent(v) end)
+        end,
+    })
+    onSync(function() accentPicker:Set(Theme.Accent, true) end)
+    local swatchRow = new("Frame", {
+        Size = UDim2.new(1, 0, 0, 30),
+        BackgroundTransparency = 1,
+        LayoutOrder = accentCard:_nextOrder(),
+        Parent = accentCard.Container,
+    }, {
+        padding(4, 4, 8, 8),
+        new("UIListLayout", {
+            FillDirection = Enum.FillDirection.Horizontal,
+            Padding = UDim.new(0, 6),
+            VerticalAlignment = Enum.VerticalAlignment.Center,
+            SortOrder = Enum.SortOrder.LayoutOrder,
+        }),
+    })
+    for i, c in ipairs(QUICK_ACCENTS) do
+        local dot = fixedColor(new("TextButton", {
+            Size = UDim2.fromOffset(20, 20),
+            BackgroundColor3 = c,
+            AutoButtonColor = false,
+            Text = "",
+            LayoutOrder = i,
+            Parent = swatchRow,
+        }, { corner("full") }))
+        fixedColor(stroke(Color3.fromRGB(60, 60, 60), 1, 0.4)).Parent = dot
+        dot.MouseButton1Click:Connect(function()
+            playSound("Click")
+            setFlag("Prism_Accent", c, function(v) Prism:SetAccent(v) end)
+            accentPicker:Set(c, true)
+        end)
+    end
+
+    -- Palette ----------------------------------------------------------------
+    -- Picker drags fire constantly; colours are applied at most ~7 times a
+    -- second because a theme swap walks the whole UI.
+    local pending, scheduled = {}, false
+    local function queue(key, c)
+        pending[key] = c
+        if scheduled then return end
+        scheduled = true
+        task.delay(0.15, function()
+            scheduled = false
+            local changes = pending
+            pending = {}
+            window:_applyPalette(changes)
+            st.Sync(true)
+        end)
+    end
+
+    local palette = card(left, "Palette", "palette")
+    local pickers = {}
+    for _, key in ipairs(THEME_KEYS) do
+        pickers[key] = palette:ColorPicker({
+            Name = THEME_LABELS[key] or key,
+            Default = Theme[key],
+            Callback = function(c) queue(key, c) end,
+        })
+    end
+    palette:Button({
+        Name = "Reset palette",
+        Icon = "rotate-ccw",
+        Description = "Back to the colours of the preset picked last.",
+        Callback = function()
+            setFlag("Prism_Theme", st.Base.Name, function(n) Prism:SetTheme(n) end)
+            if not findPreset(st.Base.Name) then Prism:SetTheme(st.Base) end
+            st.Sync()
+        end,
+    })
+    onSync(function(fromPalette)
+        if fromPalette then return end
+        for key, picker in pairs(pickers) do picker:Set(Theme[key], true) end
+    end)
+
+    -- Accent tint ---------------------------------------------------------------
+    local tint = card(right, "Accent tint", "wand-2")
+    tint:Label('<font transparency="0.35">Washes the backgrounds and text with the accent colour, starting from the preset picked last.</font>')
+    local tintPending, tintScheduled = nil, false
+    local tintSlider = tint:Slider({
+        Name = "Tint strength",
+        Min = 0, Max = 50, Increment = 1, Default = 0, Suffix = "%",
+        Callback = function(v)
+            tintPending = v
+            if tintScheduled then return end
+            tintScheduled = true
+            task.delay(0.15, function()
+                tintScheduled = false
+                local amount = (tintPending or 0) / 100
+                window:_applyPalette(tintedPalette(st.Base, Theme.Accent, amount))
+                st.Sync(false, true)
+            end)
+        end,
+    })
+    onSync(function(_, fromTint)
+        if not fromTint and Prism.CurrentTheme ~= "Custom" then tintSlider:Set(0, true) end
+    end)
+
+    -- Look -------------------------------------------------------------------
+    local look = card(right, "Look", "brush")
+    local fontNames = {}
+    for _, f in ipairs(Prism.FontFamilies) do table.insert(fontNames, f[1]) end
+    local mirrors = {}
+    local function mirror(flag, el, read)
+        mirrors[flag] = el
+        onSync(function()
+            local src = Prism.Flags[flag]
+            local v = src and src.Value
+            if v == nil and read then v = read() end
+            if v ~= nil then pcall(el.Set, el, v, true) end
+        end)
+    end
+    mirror("Prism_Font", look:Dropdown({
+        Name = "Font",
+        Options = fontNames,
+        Default = Prism.CurrentFont,
+        Callback = function(n) setFlag("Prism_Font", n, function(v) Prism:SetFont(v) end) end,
+    }), function() return Prism.CurrentFont end)
+    mirror("Prism_Opacity", look:Slider({
+        Name = "Window opacity",
+        Min = 50, Max = 100, Increment = 5, Default = 100, Suffix = "%",
+        Callback = function(v) setFlag("Prism_Opacity", v, function(x) window:SetOpacity(x / 100) end) end,
+    }))
+    mirror("Prism_Blur", look:Toggle({
+        Name = "Blur game behind menu",
+        HideFromList = true,
+        Callback = function(on) setFlag("Prism_Blur", on, function(x) window:SetBlur(x) end) end,
+    }))
+    mirror("Prism_Border", look:Dropdown({
+        Name = "Window border",
+        Options = Prism.BorderStyles,
+        Default = self.BorderStyle or "Clean",
+        Callback = function(s) if s then setFlag("Prism_Border", s, function(x) window:SetBorderStyle(x) end) end end,
+    }), function() return window.BorderStyle end)
+    mirror("Prism_GroupBorder", look:Dropdown({
+        Name = "Group borders",
+        Options = Prism.GroupBorders,
+        Default = self.GroupBorder or "Default",
+        Callback = function(s) if s then setFlag("Prism_GroupBorder", s, function(x) window:SetGroupBorder(x) end) end end,
+    }), function() return window.GroupBorder end)
+    mirror("Prism_GroupBorderSize", look:Slider({
+        Name = "Group border thickness",
+        Min = 1, Max = 3, Increment = 1, Default = self.GroupBorderThickness or 1, Suffix = "px",
+        Callback = function(v) setFlag("Prism_GroupBorderSize", v, function(x) window:SetGroupBorder(nil, x) end) end,
+    }), function() return window.GroupBorderThickness end)
+
+    -- My themes -------------------------------------------------------------
+    local mine = card(right, "My themes", "bookmark")
+    local nameBox = mine:Textbox({
+        Name = "Name",
+        Placeholder = "My theme",
+        MaxLength = 32,
+    })
+    local listHolder = new("Frame", {
+        Size = UDim2.new(1, 0, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+        BackgroundTransparency = 1,
+        LayoutOrder = 1000,
+        Parent = mine.Container,
+    }, { new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }) })
+    local list = setmetatable({ Container = listHolder, Window = window, Name = "My themes", _order = 0 }, Section)
+
+    local refreshList
+    mine:Button({
+        Name = "Save current theme",
+        Icon = "save",
+        Style = "Primary",
+        Callback = function()
+            local name = safeName(nameBox.Box.Text)
+            if name == "" then
+                Prism:Notify({ Title = "Name it first", Content = "Type a name for the theme.", Type = "Warning" })
+                return
+            end
+            if isPresetName(name) or name == "Custom" then
+                Prism:Notify({ Title = "Name taken", Content = '"' .. name .. '" is a built-in name. Pick another.', Type = "Warning" })
+                return
+            end
+            local t = Prism:GetThemeColors()
+            t.Name = name
+            saveThemeFile(window, name, t)
+            Prism.CurrentTheme = name
+            refreshThemeDropdown()
+            local themeFlag = Prism.Flags.Prism_Theme
+            if themeFlag then themeFlag:Set(name, true) end
+            refreshList()
+            st.Sync(true)
+            Prism:Notify({ Title = "Theme saved", Content = name .. " is in the Theme list now.", Type = "Success" })
+        end,
+    })
+    refreshList = function()
+        for _, child in ipairs(listHolder:GetChildren()) do
+            if not child:IsA("UIListLayout") then child:Destroy() end
+        end
+        list._order = 0
+        local names = {}
+        for name in pairs(Prism._customThemes) do
+            if name ~= "Custom" then table.insert(names, name) end
+        end
+        table.sort(names)
+        local beforeIndex, beforeBind = #window._index, #window._bindables
+        if #names == 0 then
+            list:Label('<font transparency="0.4">Saved themes show up here.</font>')
+        end
+        for _, name in ipairs(names) do
+            list:ButtonRow({
+                {
+                    Name = name,
+                    Icon = "palette",
+                    Callback = function()
+                        local t = Prism._customThemes[name]
+                        if not t then return end
+                        setFlag("Prism_Theme", name, function() Prism:SetTheme(t) end)
+                        st.Sync()
+                    end,
+                },
+                {
+                    Name = "Delete",
+                    Icon = "trash-2",
+                    Callback = function()
+                        deleteThemeFile(window, name)
+                        refreshThemeDropdown()
+                        refreshList()
+                    end,
+                },
+            })
+        end
+        -- Not searchable either.
+        for i = #window._index, beforeIndex + 1, -1 do table.remove(window._index, i) end
+        for i = #window._bindables, beforeBind + 1, -1 do table.remove(window._bindables, i) end
+    end
+    refreshList()
+
+    -- Share ------------------------------------------------------------------
+    local share = card(right, "Share", "share-2")
+    share:Button({
+        Name = "Copy theme code",
+        Icon = "copy",
+        Description = "Colours only. Anyone can paste it in below.",
+        Callback = function()
+            local t = Prism:GetThemeColors()
+            t.Name = Prism.CurrentTheme
+            local code = THEME_CODE_PREFIX .. HttpService:JSONEncode(themeToData(t))
+            if setclipboard then
+                setclipboard(code)
+                Prism:Notify({ Title = "Theme code copied", Content = "Send it to anyone using Bishop Hub.", Type = "Success" })
+            end
+        end,
+    })
+    share:Textbox({
+        Name = "Paste a code",
+        Placeholder = "PRISMTHEME:{...}",
+        ClearOnEnter = true,
+        Callback = function(text)
+            text = tostring(text or "")
+            if text == "" then return end
+            local json = string.match(text, "^%s*" .. THEME_CODE_PREFIX .. "(.+)$") or text
+            local ok, d = pcall(function() return HttpService:JSONDecode(json) end)
+            local t = ok and themeFromData(d)
+            if not t then
+                Prism:Notify({ Title = "Not a theme code", Content = "Copy it again and paste the whole thing.", Type = "Error" })
+                return
+            end
+            local changes = {}
+            for _, k in ipairs(THEME_KEYS) do changes[k] = t[k] end
+            window:_applyPalette(changes)
+            if t.Accent then setFlag("Prism_Accent", t.Accent, function(v) Prism:SetAccent(v) end) end
+            st.Sync()
+            Prism:Notify({ Title = "Theme applied", Content = "Save it under My themes to keep it by name.", Type = "Success" })
+        end,
+    })
+
+    -- Keep the studio's own elements out of search and the keybind lists.
+    for i = #self._index, indexCount + 1, -1 do table.remove(self._index, i) end
+    for i = #self._bindables, bindCount + 1, -1 do table.remove(self._bindables, i) end
+
+    function st.Sync(fromPalette, fromTint)
+        subtitle.Text = "Theme: " .. tostring(Prism.CurrentTheme) .. "  ·  changes apply live"
+        for _, fn in ipairs(syncers) do pcall(fn, fromPalette, fromTint) end
+    end
+
+    -- Escape closes it.
+    table.insert(self._conns, UserInputService.InputBegan:Connect(function(input, processed)
+        if processed or input.KeyCode ~= Enum.KeyCode.Escape then return end
+        if st.Open and self._studio == st then self:CloseThemeStudio() end
+    end))
+
+    return st
+end
+
+end
+
+-- ============================================================================
 --  SETTINGS TAB
 -- ============================================================================
 --  Window:SettingsTab() adds a ready-made Settings tab. Call it after your
@@ -9188,9 +10086,17 @@ function Window:SettingsTab(opts)
 
     -- Appearance ------------------------------------------------------------
     local look = tab:Section({ Name = "Appearance", Icon = "palette", Side = "Left" })
-    local themeNames = {}
-    for _, t in ipairs(Prism.Themes) do table.insert(themeNames, t.Name) end
+    -- Saved themes first, so the Theme list (and configs that pick one) see them.
+    loadCustomThemes(self)
+    local themeNames = themeNameList()
     local accentPicker
+    look:Button({
+        Name = "Theme studio",
+        Icon = "palette",
+        Style = "Primary",
+        Description = "Every colour setting in one window: presets, accent, palette, tint, saved themes.",
+        Callback = function() self:OpenThemeStudio() end,
+    })
     look:Dropdown({
         Name = "Layout",
         Description = "Bishop: sidebar and cards. Linoria: tabs across the top and groupboxes. Compkiller: icon rail.",
@@ -9259,15 +10165,30 @@ function Window:SettingsTab(opts)
         Flag = "Prism_Border",
         Callback = function(style) if style then self:SetBorderStyle(style) end end,
     })
+    look:Dropdown({
+        Name = "Group borders",
+        Description = "Edge around each section. Default: the layout's own look. Subtle: faint. Solid: clear. Accent: accent colour.",
+        Options = Prism.GroupBorders,
+        Default = self.GroupBorder or "Default",
+        Flag = "Prism_GroupBorder",
+        Callback = function(style) if style then self:SetGroupBorder(style) end end,
+    })
+    look:Slider({
+        Name = "Group border thickness",
+        Min = 1, Max = 3, Increment = 1, Suffix = "px",
+        Default = self.GroupBorderThickness or 1,
+        Flag = "Prism_GroupBorderSize",
+        Callback = function(v) self:SetGroupBorder(nil, v) end,
+    })
     look:Button({
         Name = "Reset appearance",
         Icon = "rotate-ccw",
-        Description = "Theme, font, accent, scale, opacity, blur and border back to their defaults.",
+        Description = "Theme, font, accent, scale, opacity, blur and borders back to their defaults.",
         Confirm = true,
         ConfirmText = "Click again to reset",
         Callback = function()
             -- Theme first: it sets the accent, which is then reset after it.
-            for _, flag in ipairs({ "Prism_Theme", "Prism_Font", "Prism_Accent", "Prism_Scale", "Prism_Opacity", "Prism_Blur", "Prism_Border" }) do
+            for _, flag in ipairs({ "Prism_Theme", "Prism_Font", "Prism_Accent", "Prism_Scale", "Prism_Opacity", "Prism_Blur", "Prism_Border", "Prism_GroupBorder", "Prism_GroupBorderSize" }) do
                 local el, d = Prism.Flags[flag], Prism._defaults[flag]
                 if el and el.Set and d then pcall(el.Set, el, d.Value) end
             end
@@ -10217,6 +11138,12 @@ function Window:_addDefaultCommands()
                 },
             })
         end,
+    })
+    self:AddCommand({
+        Name = "Theme studio",
+        Icon = "palette",
+        Description = "Open the theme editor",
+        Callback = function() self:OpenThemeStudio() end,
     })
     for _, t in ipairs(Prism.Themes or {}) do
         self:AddCommand({
@@ -11561,6 +12488,7 @@ end
 --  Prism:IsConfigCode(text) -> the code found in text, or nil
 -- ============================================================================
 Prism.ConfigCodePrefix = "bishophub"
+do
 local LEGACY_CODE_PREFIXES = { "prismhub" }
 local CODE_VERSION = "B" -- "A" codes (no name) still import
 local B62 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
@@ -11959,6 +12887,8 @@ for _, method in ipairs({ "ApplyConfigCode", "ResetConfig", "LoadConfig", "Impor
         if not out[1] then error(out[2], 0) end
         return table.unpack(out, 2, out.n)
     end
+end
+
 end
 
 -- ============================================================================
@@ -12761,6 +13691,7 @@ end
 --  callbacks muted, then puts the snapshot back silently. Your handles now
 --  point at the new objects, so code holding them keeps working.
 -- ============================================================================
+do
 local realCreateWindow = Prism.CreateWindow
 local liveRoots = {}
 local proxyNode = setmetatable({}, { __mode = "k" })
@@ -13077,6 +14008,8 @@ function Prism:SetLayout(name)
     for k, v in pairs(defaults) do Prism._defaults[k] = v end
     Prism._switching = false
     return ok
+end
+
 end
 
 -- ============================================================================
