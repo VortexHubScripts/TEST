@@ -955,9 +955,38 @@ local Icons = {
 }
 Prism.Icons = Icons
 
+-- Newer Lucide names that the icon set above has under an older name.
+-- (Names that only swap word order, like "circle-check", are found below.)
+local ICON_ALIASES = {
+    house = "home", ["house-plus"] = "home", ellipsis = "more-horizontal",
+    ["ellipsis-vertical"] = "more-vertical", ["loader-circle"] = "loader-2",
+    ["sliders-horizontal"] = "sliders", ["user-round"] = "user", ["users-round"] = "users",
+    sparkles = "wand-2", ["wand-sparkles"] = "wand-2", ["swatch-book"] = "palette",
+    ["eye-closed"] = "eye-off", ["chart-column"] = "bar-chart-3", ["chart-no-axes-column"] = "bar-chart-2",
+    ["shield-ellipsis"] = "shield", ["settings-2"] = "settings", cog = "settings",
+}
+
+--  Icon names are forgiving: "lucide-house", "Lucide:Eye", "check circle",
+--  newer Lucide names ("circle-check", "house") and plain asset ids all work.
 local function resolveIcon(name)
-    if not name then return nil end
-    return Icons[name] or (string.find(name, "rbxasset") and name) or nil
+    if type(name) == "number" then return "rbxassetid://" .. name end
+    if type(name) ~= "string" or name == "" then return nil end
+    if Icons[name] then return Icons[name] end
+    if string.find(name, "rbxasset") or string.find(name, "^rbxthumb") or string.find(name, "^rbxhttp") then return name end
+    if string.match(name, "^%d+$") then return "rbxassetid://" .. name end
+    local n = string.lower(name)
+    n = string.gsub(n, "^lucide[%-:_/]", "")
+    n = string.gsub(n, "[%s_]+", "-")
+    if Icons[n] then return Icons[n] end
+    local alias = ICON_ALIASES[n]
+    if alias and Icons[alias] then return Icons[alias] end
+    -- Newer Lucide puts the shape first ("circle-check"); the older set has
+    -- it last ("check-circle"), or the other way round.
+    local first, rest = string.match(n, "^([^-]+)%-(.+)$")
+    if first and Icons[rest .. "-" .. first] then return Icons[rest .. "-" .. first] end
+    local head, last = string.match(n, "^(.+)%-([^-]+)$")
+    if last and Icons[last .. "-" .. head] then return Icons[last .. "-" .. head] end
+    return nil
 end
 
 -- ============================================================================
@@ -7486,7 +7515,9 @@ end
 Prism.GroupBorders = { "Default", "Subtle", "Solid", "Accent", "None" }
 
 function Window:_registerCard(card, default)
-    self._cards = self._cards or setmetatable({}, { __mode = "k" })
+    -- Strong table: Instance keys in a weak table can vanish while the card
+    -- is still on screen. Destroyed cards are dropped in _styleCard.
+    self._cards = self._cards or {}
     local s = card:FindFirstChildOfClass("UIStroke")
     if not s then
         s = stroke(Theme.Outline, 1, 1)
@@ -14558,17 +14589,33 @@ do
     local function wrapWindow(win)
         local W = { Prism = win }
         local settingsMade = false
+        local pendingCategory -- see DrawCategory
         local function ensureSettings(cfg)
             if settingsMade then return end
             settingsMade = true
+            -- e.g. DrawCategory("Settings") then DrawUISettings: the heading goes above it.
+            if pendingCategory then
+                win:Category(pendingCategory)
+                pendingCategory = nil
+            end
             win:SettingsTab({ Name = cfg and cfg.Name, Icon = cfg and cfg.Icon })
         end
 
+        -- Categories are added when the first tab under them is, so a
+        -- category that ends up empty never shows. A container right after
+        -- a category takes its place: same name -> one heading, not two.
+        local function flushCategory()
+            if pendingCategory then
+                win:Category(pendingCategory)
+                pendingCategory = nil
+            end
+        end
         function W:DrawCategory(cfg)
-            win:Category(type(cfg) == "table" and cfg.Name or tostring(cfg or ""))
+            pendingCategory = type(cfg) == "table" and cfg.Name or tostring(cfg or "")
         end
         function W:DrawTab(cfg)
             cfg = cfg or {}
+            flushCategory()
             local single = cfg.Type == "Single"
             return wrapTab(win:Tab({
                 Name = cfg.Name, Icon = cfg.Icon, Description = cfg.Description,
@@ -14579,6 +14626,9 @@ do
         -- category header instead.
         function W:DrawContainerTab(cfg)
             cfg = cfg or {}
+            -- An empty category just before the container is dropped: the
+            -- container's own heading replaces it.
+            pendingCategory = nil
             win:Category(cfg.Name or "")
             local container = {}
             function container:DrawTab(c)
