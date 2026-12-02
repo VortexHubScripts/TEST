@@ -49,37 +49,42 @@ local Prism = {
 -- ============================================================================
 --  THEME
 -- ============================================================================
+-- Defaults match the "Bishop" preset below: neutral black with a white accent.
 local Theme = {
-    Background   = Color3.fromRGB(12, 12, 14),
-    Surface      = Color3.fromRGB(17, 17, 20),
-    Element      = Color3.fromRGB(23, 23, 27),
-    ElementHover = Color3.fromRGB(29, 29, 34),
-    ElementPress = Color3.fromRGB(35, 35, 41),
-    Input        = Color3.fromRGB(14, 14, 17),
-    Stroke       = Color3.fromRGB(42, 42, 48),
+    Background   = Color3.fromRGB(8, 8, 8),
+    Surface      = Color3.fromRGB(13, 13, 13),
+    Element      = Color3.fromRGB(19, 19, 19),
+    ElementHover = Color3.fromRGB(26, 26, 26),
+    ElementPress = Color3.fromRGB(33, 33, 33),
+    Input        = Color3.fromRGB(10, 10, 10),
+    Stroke       = Color3.fromRGB(44, 44, 44),
 
     -- Faint white hairline used for every outline.
     Outline             = Color3.new(1, 1, 1),
-    OutlineTransparency = 0.95,
+    OutlineTransparency = 0.94,
 
-    Text    = Color3.fromRGB(242, 242, 245),
-    SubText = Color3.fromRGB(161, 161, 170),
-    Muted   = Color3.fromRGB(113, 113, 122),
+    Text    = Color3.fromRGB(245, 245, 245),
+    SubText = Color3.fromRGB(163, 163, 163),
+    Muted   = Color3.fromRGB(107, 107, 107),
 
-    -- Taken from the logo, between its pink and violet facets. Change it at
-    -- runtime with Prism:SetAccent(color).
-    Accent = Color3.fromRGB(150, 122, 255),
+    -- Change at runtime with Prism:SetAccent(color).
+    Accent = Color3.fromRGB(238, 238, 238),
+
+    -- Text and glyphs drawn on top of the accent (primary buttons, toggle
+    -- knobs, segmented pills, badges). Recomputed from the accent's
+    -- brightness by SetAccent, so a white accent gets dark text.
+    OnAccent = Color3.fromRGB(5, 5, 6),
 
     Success = Color3.fromRGB(74, 222, 128),
     Warning = Color3.fromRGB(251, 191, 36),
     Error   = Color3.fromRGB(248, 113, 113),
 
-    -- Logo and intro only.
+    -- Logo and intro bar: brushed-silver steps.
     Spectrum = {
-        Color3.fromRGB(255, 110, 199),
-        Color3.fromRGB(170, 125, 255),
-        Color3.fromRGB(96, 165, 255),
-        Color3.fromRGB(94, 234, 212),
+        Color3.fromRGB(250, 250, 250),
+        Color3.fromRGB(176, 176, 182),
+        Color3.fromRGB(120, 120, 126),
+        Color3.fromRGB(224, 224, 230),
     },
 }
 Prism.Theme = Theme
@@ -1120,6 +1125,26 @@ local function bindAccent(inst, prop)
     return inst
 end
 
+-- Readable colour for content on top of a fill: near-black on light fills,
+-- white on dark ones.
+local ON_DARK  = Color3.new(1, 1, 1)
+local ON_LIGHT = Color3.fromRGB(5, 5, 6)
+local function contrastOn(color)
+    local lum = 0.299 * color.R + 0.587 * color.G + 0.114 * color.B
+    return lum > 0.6 and ON_LIGHT or ON_DARK
+end
+Theme.OnAccent = contrastOn(Theme.Accent)
+
+-- Content that sits on the accent. SetAccent swaps any of these still
+-- showing the old OnAccent colour, so state-driven ones (a toggle knob
+-- that's currently off, an unselected segment) are left alone.
+local onAccentProps = {} -- [Instance] = property
+local function bindOnAccent(inst, prop, apply)
+    onAccentProps[inst] = prop
+    if apply ~= false then inst[prop] = Theme.OnAccent end
+    return inst
+end
+
 -- White fill + this gradient = the violet -> pink accent gradient.
 local function accentGradient(parent, rotation)
     local g = Instance.new("UIGradient")
@@ -1136,6 +1161,17 @@ end
 
 function Prism:SetAccent(color)
     Theme.Accent = color
+    local oldOn, newOn = Theme.OnAccent, contrastOn(color)
+    Theme.OnAccent = newOn
+    if oldOn ~= newOn then
+        for inst, prop in pairs(onAccentProps) do
+            if alive(inst) then
+                if inst[prop] == oldOn then inst[prop] = newOn end
+            else
+                onAccentProps[inst] = nil
+            end
+        end
+    end
     for inst, prop in pairs(accentProps) do
         if alive(inst) then inst[prop] = color else accentProps[inst] = nil end
     end
@@ -1195,58 +1231,68 @@ local THEME_KEYS = {
 
 local function rgb(r, g, b) return Color3.fromRGB(r, g, b) end
 
+-- The Bishop look is monochrome: neutral blacks, white accent. Every preset
+-- keeps its ten palette colours distinct (SetTheme remaps by exact colour)
+-- and avoids pure white/black, which plenty of fixed UI also uses.
 local THEME_PRESETS = {
     {
+        Name = "Bishop", Accent = rgb(238, 238, 238),
+        Background = rgb(8, 8, 8), Surface = rgb(13, 13, 13), Element = rgb(19, 19, 19),
+        ElementHover = rgb(26, 26, 26), ElementPress = rgb(33, 33, 33), Input = rgb(10, 10, 10),
+        Stroke = rgb(44, 44, 44), Text = rgb(245, 245, 245), SubText = rgb(163, 163, 163), Muted = rgb(107, 107, 107),
+    },
+    {
+        -- True black for OLED screens; elements float on nothing.
+        Name = "Onyx", Accent = rgb(250, 250, 250),
+        Background = rgb(2, 2, 2), Surface = rgb(7, 7, 7), Element = rgb(14, 14, 14),
+        ElementHover = rgb(21, 21, 21), ElementPress = rgb(28, 28, 28), Input = rgb(4, 4, 4),
+        Stroke = rgb(36, 36, 36), Text = rgb(248, 248, 248), SubText = rgb(158, 158, 158), Muted = rgb(98, 98, 98),
+    },
+    {
+        -- Lifted charcoal, softer contrast for long sessions.
+        Name = "Graphite", Accent = rgb(222, 222, 226),
+        Background = rgb(22, 22, 23), Surface = rgb(29, 29, 31), Element = rgb(37, 37, 40),
+        ElementHover = rgb(45, 45, 48), ElementPress = rgb(53, 53, 57), Input = rgb(18, 18, 19),
+        Stroke = rgb(62, 62, 66), Text = rgb(240, 240, 242), SubText = rgb(168, 168, 174), Muted = rgb(118, 118, 124),
+    },
+    {
+        -- Cool steel greys with a silver-blue accent.
+        Name = "Slate", Accent = rgb(198, 210, 228),
+        Background = rgb(11, 12, 14), Surface = rgb(16, 17, 20), Element = rgb(22, 24, 28),
+        ElementHover = rgb(29, 31, 36), ElementPress = rgb(36, 39, 45), Input = rgb(9, 10, 12),
+        Stroke = rgb(43, 46, 53), Text = rgb(236, 239, 244), SubText = rgb(156, 162, 173), Muted = rgb(104, 110, 121),
+    },
+    {
+        -- Warm monochrome: smoke and bone.
+        Name = "Ash", Accent = rgb(232, 224, 210),
+        Background = rgb(13, 12, 11), Surface = rgb(19, 18, 16), Element = rgb(26, 24, 22),
+        ElementHover = rgb(33, 31, 28), ElementPress = rgb(40, 38, 34), Input = rgb(11, 10, 9),
+        Stroke = rgb(49, 46, 42), Text = rgb(244, 240, 234), SubText = rgb(170, 163, 153), Muted = rgb(116, 110, 101),
+    },
+    {
+        -- Bishop black with one red accent.
+        Name = "Crimson", Accent = rgb(228, 52, 64),
+        Background = rgb(9, 8, 8), Surface = rgb(14, 13, 13), Element = rgb(20, 19, 19),
+        ElementHover = rgb(27, 25, 25), ElementPress = rgb(34, 32, 32), Input = rgb(11, 10, 10),
+        Stroke = rgb(46, 42, 42), Text = rgb(246, 244, 244), SubText = rgb(165, 160, 160), Muted = rgb(109, 104, 104),
+    },
+    {
+        -- Bishop black with an ice-blue accent.
+        Name = "Frost", Accent = rgb(140, 205, 255),
+        Background = rgb(8, 9, 10), Surface = rgb(12, 14, 15), Element = rgb(18, 20, 22),
+        ElementHover = rgb(25, 27, 30), ElementPress = rgb(32, 35, 38), Input = rgb(10, 11, 12),
+        Stroke = rgb(42, 46, 50), Text = rgb(242, 246, 250), SubText = rgb(158, 166, 174), Muted = rgb(104, 112, 120),
+    },
+    {
+        -- The original violet Prism palette.
         Name = "Prism", Accent = rgb(150, 122, 255),
         Background = rgb(12, 12, 14), Surface = rgb(17, 17, 20), Element = rgb(23, 23, 27),
         ElementHover = rgb(29, 29, 34), ElementPress = rgb(35, 35, 41), Input = rgb(14, 14, 17),
         Stroke = rgb(42, 42, 48), Text = rgb(242, 242, 245), SubText = rgb(161, 161, 170), Muted = rgb(113, 113, 122),
     },
-    {
-        Name = "Midnight", Accent = rgb(99, 140, 255),
-        Background = rgb(9, 11, 19), Surface = rgb(13, 16, 27), Element = rgb(19, 23, 37),
-        ElementHover = rgb(25, 30, 47), ElementPress = rgb(31, 37, 57), Input = rgb(8, 10, 17),
-        Stroke = rgb(40, 46, 68), Text = rgb(236, 240, 252), SubText = rgb(152, 162, 190), Muted = rgb(98, 108, 138),
-    },
-    {
-        Name = "Graphite", Accent = rgb(212, 212, 222),
-        Background = rgb(24, 24, 27), Surface = rgb(31, 31, 35), Element = rgb(40, 40, 45),
-        ElementHover = rgb(48, 48, 54), ElementPress = rgb(56, 56, 63), Input = rgb(20, 20, 23),
-        Stroke = rgb(63, 63, 70), Text = rgb(244, 244, 245), SubText = rgb(170, 170, 178), Muted = rgb(120, 120, 130),
-    },
-    {
-        Name = "Rosé", Accent = rgb(244, 114, 182),
-        Background = rgb(17, 11, 14), Surface = rgb(24, 16, 20), Element = rgb(33, 22, 28),
-        ElementHover = rgb(41, 28, 35), ElementPress = rgb(49, 34, 42), Input = rgb(14, 9, 12),
-        Stroke = rgb(60, 42, 51), Text = rgb(250, 238, 243), SubText = rgb(190, 160, 172), Muted = rgb(138, 108, 120),
-    },
-    {
-        Name = "Forest", Accent = rgb(52, 211, 153),
-        Background = rgb(9, 15, 12), Surface = rgb(13, 21, 17), Element = rgb(19, 29, 24),
-        ElementHover = rgb(25, 37, 31), ElementPress = rgb(31, 45, 38), Input = rgb(8, 13, 10),
-        Stroke = rgb(38, 56, 47), Text = rgb(236, 248, 241), SubText = rgb(150, 180, 164), Muted = rgb(100, 130, 114),
-    },
-    {
-        Name = "Ember", Accent = rgb(251, 146, 60),
-        Background = rgb(17, 11, 9), Surface = rgb(24, 16, 13), Element = rgb(33, 22, 18),
-        ElementHover = rgb(42, 28, 23), ElementPress = rgb(51, 34, 28), Input = rgb(14, 9, 7),
-        Stroke = rgb(62, 42, 34), Text = rgb(250, 240, 234), SubText = rgb(192, 164, 150), Muted = rgb(140, 112, 100),
-    },
-    {
-        Name = "Ocean", Accent = rgb(56, 189, 248),
-        Background = rgb(8, 14, 19), Surface = rgb(11, 20, 27), Element = rgb(16, 28, 37),
-        ElementHover = rgb(21, 35, 46), ElementPress = rgb(26, 42, 55), Input = rgb(7, 12, 16),
-        Stroke = rgb(34, 52, 66), Text = rgb(234, 246, 252), SubText = rgb(150, 175, 192), Muted = rgb(98, 124, 142),
-    },
-    {
-        Name = "AMOLED", Accent = rgb(150, 122, 255),
-        Background = rgb(0, 0, 0), Surface = rgb(8, 8, 10), Element = rgb(15, 15, 18),
-        ElementHover = rgb(22, 22, 26), ElementPress = rgb(29, 29, 34), Input = rgb(4, 4, 5),
-        Stroke = rgb(38, 38, 44), Text = rgb(242, 242, 245), SubText = rgb(161, 161, 170), Muted = rgb(113, 113, 122),
-    },
 }
 Prism.Themes = THEME_PRESETS
-Prism.CurrentTheme = "Prism"
+Prism.CurrentTheme = "Bishop"
 
 local function colorKey(c)
     return math.floor(c.R * 255 + 0.5) .. "," .. math.floor(c.G * 255 + 0.5) .. "," .. math.floor(c.B * 255 + 0.5)
@@ -1265,7 +1311,11 @@ local THEMED_PROPS = {
     { "UIStroke", "Color" },
 }
 
+-- Old preset names, so saved configs still load something sensible.
+local THEME_ALIASES = { AMOLED = "Onyx", Midnight = "Slate", ["Rosé"] = "Crimson", Ocean = "Frost", Forest = "Bishop", Ember = "Ash" }
+
 local function findPreset(name)
+    name = THEME_ALIASES[name] or name
     for _, p in ipairs(THEME_PRESETS) do
         if p.Name == name then return p end
     end
@@ -2352,7 +2402,7 @@ showToast = function(handle)
                 AutoButtonColor = false,
                 FontFace = primary and Fonts.SemiBold or Fonts.Medium,
                 Text = b.Name or "OK",
-                TextColor3 = primary and WHITE or Theme.SubText,
+                TextColor3 = primary and contrastOn(color) or Theme.SubText,
                 TextSize = 11,
                 ZIndex = 2,
                 LayoutOrder = i,
@@ -3547,13 +3597,13 @@ local function buildButton(section, parent, opts, size)
     if holdTime then
         holdFill = new("Frame", {
             Size = UDim2.fromScale(0, 1),
-            BackgroundColor3 = primary and WHITE or Theme.Accent,
+            BackgroundColor3 = primary and Theme.OnAccent or Theme.Accent,
             BackgroundTransparency = primary and 0.7 or 0.6,
             BorderSizePixel = 0,
             ZIndex = 2,
             Parent = face,
         }, { corner(4) })
-        if not primary then bindAccent(holdFill, "BackgroundColor3") end
+        if primary then bindOnAccent(holdFill, "BackgroundColor3") else bindAccent(holdFill, "BackgroundColor3") end
     end
 
     local content = new("Frame", {
@@ -3574,7 +3624,8 @@ local function buildButton(section, parent, opts, size)
     })
     local glyph
     if resolveIcon(opts.Icon) then
-        glyph = icon(opts.Icon, 12, primary and WHITE or Theme.SubText, { LayoutOrder = 1, Parent = content })
+        glyph = icon(opts.Icon, 12, primary and Theme.OnAccent or Theme.SubText, { LayoutOrder = 1, Parent = content })
+        if primary then bindOnAccent(glyph, "ImageColor3") end
     end
     local label = new("TextLabel", {
         Size = UDim2.fromOffset(0, 16),
@@ -3582,11 +3633,12 @@ local function buildButton(section, parent, opts, size)
         BackgroundTransparency = 1,
         FontFace = primary and Fonts.SemiBold or Fonts.Medium,
         Text = opts.Name or "Button",
-        TextColor3 = primary and WHITE or Theme.Text,
+        TextColor3 = primary and Theme.OnAccent or Theme.Text,
         TextSize = 12,
         LayoutOrder = 2,
         Parent = content,
     })
+    if primary then bindOnAccent(label, "TextColor3", false) end
 
     local hit = new("TextButton", {
         Size = UDim2.fromScale(1, 1),
@@ -3664,7 +3716,7 @@ local function buildButton(section, parent, opts, size)
                 if armed then
                     armed = false
                     label.Text = opts.Name or ""
-                    label.TextColor3 = primary and WHITE or Theme.Text
+                    label.TextColor3 = primary and Theme.OnAccent or Theme.Text
                 end
             end)
             return
@@ -3672,7 +3724,7 @@ local function buildButton(section, parent, opts, size)
         if armed then
             armed = false
             label.Text = opts.Name or ""
-            label.TextColor3 = primary and WHITE or Theme.Text
+            label.TextColor3 = primary and Theme.OnAccent or Theme.Text
         end
         safeCall(opts.Callback)
     end)
@@ -3769,11 +3821,11 @@ function Section:Toggle(opts)
         corner(3).Parent = track
         outline(0.85).Parent = track
         fill = accentFill({ Size = UDim2.fromScale(1, 1), GroupTransparency = 1, Parent = track }, 3)
-        check = icon("check", 10, WHITE, {
+        check = bindOnAccent(icon("check", 10, WHITE, {
             AnchorPoint = Vector2.new(0.5, 0.5),
             Position = UDim2.fromScale(0.5, 0.5),
             Parent = fill,
-        })
+        }), "ImageColor3")
     else
         track = new("Frame", controlProps(UDim2.fromOffset(28, 16)))
         track.BackgroundColor3 = Theme.Input
@@ -3791,6 +3843,7 @@ function Section:Toggle(opts)
             ZIndex = 2,
             Parent = track,
         }, { corner("full") })
+        bindOnAccent(knob, "BackgroundColor3", false)
     end
     local nextX = leftBox and -8 or (-8 - (checkbox and 14 or 28) - 6)
     if leftBox then
@@ -3853,7 +3906,7 @@ function Section:Toggle(opts)
         tween(fill, 0.18, { GroupTransparency = on and 0 or 1 })
         tween(glow, 0.25, { ImageTransparency = on and 0.6 or 1 })
         if knob then
-            tween(knob, 0.2, { BackgroundColor3 = on and WHITE or Theme.Muted })
+            tween(knob, 0.2, { BackgroundColor3 = on and Theme.OnAccent or Theme.Muted })
             local target = UDim2.new(0, on and 15 or 3, 0.5, 0)
             if silent or was == on or Prism.ReduceMotion then
                 knob.Position = target
@@ -5065,7 +5118,8 @@ function Section:Segmented(opts)
         self.Value = options[idx]
         tween(pill, 0.3, { Position = UDim2.new((idx - 1) / n, 2, 0, 2) }, Enum.EasingStyle.Quint)
         for i, b in ipairs(labels) do
-            tween(b, 0.2, { TextColor3 = i == idx and WHITE or Theme.SubText })
+            tween(b, 0.2, { TextColor3 = i == idx and Theme.OnAccent or Theme.SubText })
+            bindOnAccent(b, "TextColor3", false)
         end
         if not silent then safeCall(opts.Callback, self.Value) end
     end
@@ -6055,7 +6109,7 @@ function Prism:CreateWindow(opts)
     self.ToggleKey, self.ToggleMods = parseBind(opts.ToggleKey or Enum.KeyCode.RightShift)
     -- Configs live in <ConfigFolder>/<GameId> so every game keeps its own
     -- set. PerGameConfigs = false shares one folder across games.
-    self.ConfigFolder = opts.ConfigFolder or opts.Folder or "Prism"
+    self.ConfigFolder = opts.ConfigFolder or opts.Folder or "BishopHub"
     if opts.PerGameConfigs ~= false then
         self.ConfigFolder = self.ConfigFolder .. "/" .. tostring(game.GameId)
     end
@@ -6064,7 +6118,7 @@ function Prism:CreateWindow(opts)
     local width, height = size.X, size.Y
     -- The size and scale the user last left the window at win over the
     -- script's defaults.
-    self._interfaceFolder = opts.ConfigFolder or opts.Folder or "Prism"
+    self._interfaceFolder = opts.ConfigFolder or opts.Folder or "BishopHub"
     self._rememberSize = opts.RememberSize ~= false
     local saved = self._rememberSize and self:_loadInterface()
     if saved then
@@ -6426,17 +6480,17 @@ function Prism:CreateWindow(opts)
             LayoutOrder = 1,
             Parent = subRow,
         }, 3)
-        new("TextLabel", {
+        bindOnAccent(new("TextLabel", {
             Size = UDim2.fromOffset(0, 12),
             AutomaticSize = Enum.AutomaticSize.X,
             BackgroundTransparency = 1,
             FontFace = Fonts.Bold,
             Text = string.upper(self.User.Tag),
-            TextColor3 = WHITE,
+            TextColor3 = Theme.OnAccent,
             TextSize = 8,
             ZIndex = 2,
             Parent = badge,
-        }, { padding(0, 0, 4, 4) })
+        }, { padding(0, 0, 4, 4) }), "TextColor3")
     end
     local subLine = new("TextLabel", {
         Size = UDim2.fromOffset(0, 13),
@@ -7530,7 +7584,7 @@ function Window:_buildSearch()
                 AutoButtonColor = false,
                 FontFace = Fonts.Bold,
                 Text = on and "ON" or "OFF",
-                TextColor3 = on and WHITE or Theme.Muted,
+                TextColor3 = on and Theme.OnAccent or Theme.Muted,
                 TextSize = 10,
                 ZIndex = 3,
                 Parent = parent,
@@ -7804,7 +7858,7 @@ function Window:Dialog(opts)
             BackgroundTransparency = 1,
             FontFace = Fonts.SemiBold,
             Text = text,
-            TextColor3 = spec.Primary and WHITE or Theme.Text,
+            TextColor3 = spec.Primary and Theme.OnAccent or Theme.Text,
             TextSize = 13,
             ZIndex = 2,
             Parent = b,
@@ -10034,17 +10088,17 @@ function Window:_buildHome()
             LayoutOrder = 1,
             Parent = tagRow,
         }, 4)
-        new("TextLabel", {
+        bindOnAccent(new("TextLabel", {
             Size = UDim2.fromOffset(0, 16),
             AutomaticSize = Enum.AutomaticSize.X,
             BackgroundTransparency = 1,
             FontFace = Fonts.Bold,
             Text = string.upper(self.User.Tag),
-            TextColor3 = WHITE,
+            TextColor3 = Theme.OnAccent,
             TextSize = 9,
             ZIndex = 2,
             Parent = badge,
-        }, { padding(0, 0, 6, 6) })
+        }, { padding(0, 0, 6, 6) }), "TextColor3")
     end
     if self.User and self.User.Expiry then
         new("TextLabel", {
@@ -10153,7 +10207,7 @@ end
 --  A config code is a whole config in one short line of plain text, no
 --  upload needed:
 --
---      prismhub:AbX3k9Q2mPfaR1...
+--      bishophub:AbX3k9Q2mPfaR1...
 --
 --  Paste it into Settings -> Configs -> Config code and press Import:
 --  the settings are applied and saved into Saved configs under the name
@@ -10166,14 +10220,16 @@ end
 --  left out unless IncludeInterface is set, so a shared code never changes
 --  the receiver's look.
 --
---  Prism.ConfigCodePrefix changes the "prismhub" prefix.
+--  Prism.ConfigCodePrefix changes the "bishophub" prefix. Codes made with
+--  the old "prismhub" prefix still import.
 --
 --  Window:GetConfigCode{ IncludeInterface }  -> code
 --  Window:ApplyConfigCode(code, { IncludeInterface })
 --      -> true, { Count, OtherGame, Undo = fn }  |  false, message
 --  Prism:IsConfigCode(text) -> the code found in text, or nil
 -- ============================================================================
-Prism.ConfigCodePrefix = "prismhub"
+Prism.ConfigCodePrefix = "bishophub"
+local LEGACY_CODE_PREFIXES = { "prismhub" }
 local CODE_VERSION = "B" -- "A" codes (no name) still import
 local B62 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 local B62_INDEX = {}
@@ -10387,11 +10443,17 @@ function Window:GetConfigCode(opts)
     return Prism.ConfigCodePrefix .. ":" .. CODE_VERSION .. game2 .. check .. body
 end
 
--- The code inside any text ("hey try prismhub:Abc..."), or nil.
+-- The code inside any text ("hey try bishophub:Abc..."), or nil. Old
+-- prefixes are accepted and returned under the current one.
 function Prism:IsConfigCode(text)
     if type(text) ~= "string" then return nil end
-    local prefix = string.gsub(Prism.ConfigCodePrefix, "%p", "%%%0")
-    local body = string.match(text, prefix .. ":([A-Za-z0-9]+)")
+    local body
+    for i = 0, #LEGACY_CODE_PREFIXES do
+        local p = i == 0 and Prism.ConfigCodePrefix or LEGACY_CODE_PREFIXES[i]
+        local prefix = string.gsub(p, "%p", "%%%0")
+        body = string.match(text, prefix .. ":([A-Za-z0-9]+)")
+        if body then break end
+    end
     if not body or #body < 5 then return nil end
     return Prism.ConfigCodePrefix .. ":" .. body
 end
@@ -10556,14 +10618,14 @@ end
 --  KEY SYSTEM
 -- ============================================================================
 --  Prism:KeySystem{
---      Title    = "Prism",
+--      Title    = "Bishop Hub",
 --      Subtitle = "Enter your key to continue",
 --      Note     = "Keys last 24 hours.",
 --      KeyLink  = "https://...",       -- "Get key" copies this
 --      Discord  = "https://discord.gg/...",
 --      SaveKey  = true,                -- remember a valid key
 --      Closable = false,               -- adds an X; closing returns nil
---      Folder   = "Prism",
+--      Folder   = "BishopHub",
 --      Validate = function(key) return ok, message end,
 --  }  ->  key (blocks until a valid key is entered, or nil if closed)
 --
@@ -10650,7 +10712,7 @@ function Prism:KeySystem(opts)
     if type(opts.Luarmor) == "table" and opts.Luarmor.ScriptId then
         validate = luarmorValidator(opts.Luarmor)
     end
-    local folder = opts.Folder or "Prism"
+    local folder = opts.Folder or "BishopHub"
     local keyFile = folder .. "/key.txt"
     local canSave = opts.SaveKey ~= false and writefile and readfile and isfile and isfolder and makefolder
 
@@ -10797,11 +10859,12 @@ function Prism:KeySystem(opts)
         BackgroundTransparency = 1,
         FontFace = Fonts.SemiBold,
         Text = "Continue",
-        TextColor3 = WHITE,
+        TextColor3 = Theme.OnAccent,
         TextSize = 13,
         ZIndex = 2,
         Parent = continueFace,
     })
+    bindOnAccent(continueLabel, "TextColor3")
     local continueHit = new("TextButton", {
         Size = UDim2.fromScale(1, 1),
         BackgroundTransparency = 1,
