@@ -3241,6 +3241,26 @@ local function bindCapture()
     return cap
 end
 
+-- How a toggle's key behaves:
+--   Toggle  each press flips it
+--   Hold    on only while the key is held
+--   Always  on all the time; the key does nothing
+local KEY_MODES = { "Toggle", "Hold", "Always" }
+
+-- One more "switched on" for a feature, for the usage stats on Home. Loading
+-- configs and layout rebuilds don't count; only the user's own changes do.
+local function countFeature(name)
+    local u = Prism._usage
+    if not (u and name) or Prism._bulkSet or Prism._replaying then return end
+    name = (string.gsub(tostring(name), "<[^>]->", ""))
+    u.Data.Features[name] = (tonumber(u.Data.Features[name]) or 0) + 1
+end
+local KEY_MODE_INFO = {
+    Toggle = { Icon = "toggle-right", Text = "Press to switch on or off" },
+    Hold   = { Icon = "pointer", Text = "On only while the key is held" },
+    Always = { Icon = "infinity", Text = "Always on, the key is ignored" },
+}
+
 -- Each flag's value when it was created: config codes store only what
 -- differs from these, and Window:ResetConfig() goes back to them.
 Prism._defaults = {}
@@ -3890,17 +3910,24 @@ function Section:Toggle(opts)
         nextX -= 24 + 6
     end
 
-    -- Bound key chip
+    -- Bound key chip. Clicking it opens the bind menu (mode, rebind, clear).
     local keyChip = chip(controlProps(UDim2.fromOffset(0, 16), nextX))
     keyChip.AutomaticSize = Enum.AutomaticSize.X
     keyChip.Visible = false
     keyChip.Parent = body
     padding(0, 0, 5, 5).Parent = keyChip
+    local chipButton = new("TextButton", {
+        Size = UDim2.fromScale(1, 1),
+        BackgroundTransparency = 1,
+        Text = "",
+        ZIndex = 5,
+        Parent = keyChip,
+    })
 
     local toggle = element(row, title, body)
     toggle.Value = false
     toggle.Key = nil
-    toggle.Mode = opts.Mode or "Toggle"
+    toggle.Mode = table.find(KEY_MODES, opts.Mode) and opts.Mode or "Toggle"
     local listening = false
 
     -- Label takes whatever the controls on the right leave free.
@@ -3913,9 +3940,19 @@ function Section:Toggle(opts)
     end
 
     local function renderKey()
-        keyChip.Visible = listening or toggle.Key ~= nil
-        keyChip.Text = listening and "..." or (toggle.Key and bindLabel(toggle.Key, toggle.Mods, true) or "")
-        keyChip.TextColor3 = listening and Theme.Accent or Theme.SubText
+        local always = toggle.Mode == "Always"
+        keyChip.Visible = listening or toggle.Key ~= nil or always
+        local text = ""
+        if listening then
+            text = "..."
+        elseif always then
+            text = "Always"
+        elseif toggle.Key then
+            text = bindLabel(toggle.Key, toggle.Mods, true)
+            if toggle.Mode == "Hold" then text = text .. "  ·  Hold" end
+        end
+        keyChip.Text = text
+        keyChip.TextColor3 = (listening or always) and Theme.Accent or Theme.SubText
         task.defer(fitLabel)
     end
 
@@ -3943,6 +3980,7 @@ function Section:Toggle(opts)
             end
         end
         if not silent then playSound("Toggle", on and 1.15 or 0.9) end
+        if on and not was and not silent and not self.HideFromList then countFeature(opts.Name) end
         if check then
             check.Size = UDim2.fromOffset(on and 4 or 10, on and 4 or 10)
             tween(check, 0.22, { Size = UDim2.fromOffset(10, 10) }, Enum.EasingStyle.Back)
@@ -3958,7 +3996,21 @@ function Section:Toggle(opts)
         key, parsedMods = parseBind(key)
         self.Key = key
         self.Mods = key and (parsedMods or mods) or nil
-        if mode then self.Mode = mode end
+        if mode then self:SetMode(mode) end
+        renderKey()
+        window:_refreshKeybinds()
+    end
+    -- SetMode("Toggle" | "Hold" | "Always"). Always switches the feature on;
+    -- leaving it for Hold switches it off until the key is held.
+    function toggle:SetMode(mode)
+        if not table.find(KEY_MODES, mode) then return end
+        local was = self.Mode
+        self.Mode = mode
+        if mode == "Always" and not self.Value then
+            self:Set(true)
+        elseif was == "Always" and mode == "Hold" and self.Value then
+            self:Set(false)
+        end
         renderKey()
         window:_refreshKeybinds()
     end
@@ -3966,6 +4018,8 @@ function Section:Toggle(opts)
     local hit = rowHitbox(self, row, body, opts.Description)
     hit.MouseButton1Click:Connect(function()
         if toggle.Locked then return end
+        -- Switching an Always feature off by hand goes back to a normal toggle.
+        if toggle.Mode == "Always" and toggle.Value then toggle:SetMode("Toggle") end
         toggle:Set(not toggle.Value)
     end)
     -- Only one element listens for a key at a time: right-clicking another
@@ -3976,12 +4030,22 @@ function Section:Toggle(opts)
         capture.reset()
         renderKey()
     end
-    hit.MouseButton2Click:Connect(function()
+    function toggle:_listen()
         window:_claimListener(toggle)
         capture.reset()
         listening = true
         renderKey()
+    end
+    hit.MouseButton2Click:Connect(function()
+        if toggle.Locked then return end
+        toggle:_listen()
     end)
+    chipButton.MouseButton1Click:Connect(function()
+        if toggle.Locked or listening then return end
+        window:_openBindMenu(toggle, keyChip)
+    end)
+    chipButton.MouseEnter:Connect(function() window:_showTooltip("Key options") end)
+    chipButton.MouseLeave:Connect(function() window:_hideTooltip() end)
     local function finishBind(key, mods)
         listening = false
         window:_releaseListener(toggle)
@@ -4019,7 +4083,8 @@ function Section:Toggle(opts)
             if key then finishBind(key, mods) end
             return
         end
-        if toggle.Locked or bindBlocked(input, processed) or not bindMatches(input, toggle.Key, toggle.Mods) then return end
+        if toggle.Locked or toggle.Mode == "Always" then return end
+        if bindBlocked(input, processed) or not bindMatches(input, toggle.Key, toggle.Mods) then return end
         if toggle.Mode == "Hold" then toggle:Set(true) else toggle:Set(not toggle.Value) end
     end))
     table.insert(window._conns, UserInputService.InputEnded:Connect(function(input)
@@ -4123,8 +4188,10 @@ function Section:Toggle(opts)
     fitLabel()
     table.insert(window._bindables, toggle)
     if opts.Keybind then toggle:SetKey(opts.Keybind) end
-    toggle:Set(opts.Default or false, true)
-    if opts.Default then safeCall(opts.Callback, true) end
+    local startOn = opts.Default or toggle.Mode == "Always"
+    toggle:Set(startOn and true or false, true)
+    renderKey()
+    if startOn then safeCall(opts.Callback, true) end
     registerFlag(opts.Flag, toggle)
     self.Window:_depends(toggle, opts)
     return toggle
@@ -4845,6 +4912,8 @@ function Section:Keybind(opts)
     rowHover(self, row, keyButton, opts.Description)
 
     local keybind = element(row, title, body)
+    keybind.Name = opts.Name
+    keybind.Window = self.Window
     local finishBind -- defined below, used by the input handlers
     keybind.Value, keybind.Mods = parseBind(opts.Default)
     keybind._bindEl = true
@@ -4862,6 +4931,7 @@ function Section:Keybind(opts)
         self.Value = key
         self.Mods = key and (parsedMods or mods) or nil
         render()
+        keybind.Window:_refreshKeybinds()
         if not silent then safeCall(opts.ChangedCallback, key, self.Mods) end
     end
     function keybind:Get() return self.Value end
@@ -4959,7 +5029,7 @@ function Section:Stat(opts)
         })
         x = 26
     end
-    new("TextLabel", {
+    local nameLabel = new("TextLabel", {
         Position = UDim2.fromOffset(x, 0),
         Size = UDim2.new(0.5, -x, 1, 0),
         BackgroundTransparency = 1,
@@ -4990,6 +5060,7 @@ function Section:Stat(opts)
         Frame = holder,
         Set = function(_, v) value.Text = tostring(v) end,
         SetColor = function(_, c) value.TextColor3 = c end,
+        SetName = function(_, t) nameLabel.Text = tostring(t) end,
     }
     self.Window:_depends(stat, opts)
     return stat
@@ -5565,6 +5636,220 @@ end
 local Window = {}
 Window.__index = Window
 
+-- ============================================================================
+--  FOLDERS
+-- ============================================================================
+--  Everything lives under one hub folder, with a folder per game inside:
+--
+--    Bishop Hub/
+--      interface.json          window size, UI scale, overlay positions
+--      key.txt                 saved key (Prism:KeySystem)
+--      Bloodlines/             CreateWindow{ Game = "Bloodlines" }
+--        Configs/              one .json per saved config (share these)
+--        autoload.txt          config loaded on start
+--        autosave.txt          auto-save on / off
+--        profiles.json         per-account autoloads
+--        stats.json            usage stats shown on Home
+--
+--  Game defaults to the place's name. RootFolder (or the older ConfigFolder /
+--  Folder) renames the hub folder. PerGameConfigs = false drops the game
+--  folder. Files from the old "<root>/<GameId>" layout are moved over once.
+-- ============================================================================
+local DEFAULT_ROOT = "Bishop Hub"
+local LEGACY_ROOTS = { "BishopHub", "PrismHub" }
+
+local function canUseFiles()
+    return writefile and readfile and isfile and isfolder and makefolder
+end
+
+-- makefolder for a nested path ("Bishop Hub/Bloodlines"), one level at a time.
+local function ensureFolder(path)
+    local built = ""
+    for part in string.gmatch(path, "[^/]+") do
+        built = built == "" and part or (built .. "/" .. part)
+        if not isfolder(built) then makefolder(built) end
+    end
+end
+
+-- A name that's safe as a folder name on Windows.
+local function safeName(name)
+    name = string.gsub(tostring(name or ""), '[\\/:%*%?"<>|%c]', "")
+    name = string.gsub(string.gsub(name, "^[%s%.]+", ""), "[%s%.]+$", "")
+    return string.sub(name, 1, 60)
+end
+
+-- The place's name, used when the script doesn't name its game.
+local placeName
+local function defaultGameName()
+    if placeName == nil then
+        local ok, info = pcall(function()
+            return game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId)
+        end)
+        placeName = ok and type(info) == "table" and safeName(info.Name) or ""
+    end
+    return placeName ~= "" and placeName or tostring(game.GameId)
+end
+
+local function fileName(path)
+    return string.match(string.gsub(path, "\\", "/"), "([^/]+)$")
+end
+
+-- Copies, then deletes the original once the copy is there. Never overwrites.
+local function moveFile(from, to)
+    if not isfile(from) or isfile(to) then return end
+    writefile(to, readfile(from))
+    if delfile and isfile(to) then pcall(delfile, from) end
+end
+
+-- Old layout: <root>/<GameId>/{configs, autoload.txt, ...} and
+-- <root>/{interface.json, key.txt}, under BishopHub, PrismHub or the
+-- script's own ConfigFolder.
+local function migrateFolders(w, opts)
+    if not (listfiles and canUseFiles()) then return end
+    local roots = {}
+    local own = opts.ConfigFolder or opts.Folder
+    if own then table.insert(roots, own) end
+    for _, r in ipairs(LEGACY_ROOTS) do
+        if not table.find(roots, r) then table.insert(roots, r) end
+    end
+    for _, root in ipairs(roots) do
+        local old = root .. "/" .. tostring(game.GameId)
+        if old ~= w.GameFolder and old ~= w.ConfigFolder and isfolder(old) then
+            ensureFolder(w.ConfigFolder)
+            for _, file in ipairs(listfiles(old)) do
+                local name = fileName(file)
+                if name == "autoload.txt" or name == "autosave.txt" or name == "profiles.json" then
+                    moveFile(old .. "/" .. name, w.GameFolder .. "/" .. name)
+                elseif name and string.sub(name, -5) == ".json" then
+                    moveFile(old .. "/" .. name, w.ConfigFolder .. "/" .. name)
+                end
+            end
+            if delfolder and #listfiles(old) == 0 then pcall(delfolder, old) end
+        end
+        if root ~= w.RootFolder and isfolder(root) then
+            for _, name in ipairs({ "interface.json", "key.txt" }) do
+                if isfile(root .. "/" .. name) then
+                    ensureFolder(w.RootFolder)
+                    moveFile(root .. "/" .. name, w.RootFolder .. "/" .. name)
+                end
+            end
+        end
+    end
+end
+
+local function resolveFolders(w, opts)
+    if opts.ExactConfigFolder then
+        -- CompKiller scripts: the exact folder their ConfigManager named,
+        -- since some read their config files directly.
+        w.ConfigFolder = opts.ExactConfigFolder
+        w.GameFolder = opts.ExactConfigFolder
+        w.RootFolder = string.match(opts.ExactConfigFolder, "^[^/]+") or DEFAULT_ROOT
+        return
+    end
+    local root = safeName(opts.RootFolder or opts.ConfigFolder or opts.Folder or DEFAULT_ROOT)
+    if root == "" then root = DEFAULT_ROOT end
+    w.RootFolder = root
+    if opts.PerGameConfigs == false then
+        w.GameFolder = root
+    else
+        local name = safeName(opts.Game or opts.GameName or "")
+        if name == "" then name = defaultGameName() end
+        w.GameName = name
+        w.GameFolder = root .. "/" .. name
+    end
+    w.ConfigFolder = w.GameFolder .. "/Configs"
+    if canUseFiles() then
+        pcall(migrateFolders, w, opts)
+        pcall(ensureFolder, w.ConfigFolder)
+    end
+end
+
+-- ============================================================================
+--  USAGE STATS
+-- ============================================================================
+--  Kept per game in <GameFolder>/stats.json, never uploaded:
+--    Sessions        times the script has been run
+--    TotalSeconds    time spent with it running
+--    LongestSession  longest single run, in seconds
+--    FirstUsed       unix time of the first run
+--    LastUsed        unix time of the last save
+--    Features        { [feature name] = times switched on by the user }
+--  Saved every minute and on unload. A layout switch is not a new session.
+--  Prism:GetUsage() -> a copy of the table above, with this session counted.
+-- ============================================================================
+local function usageSave()
+    local u = Prism._usage
+    if not u then return end
+    local now = os.time()
+    u.Data.TotalSeconds = (tonumber(u.Data.TotalSeconds) or 0) + math.max(0, now - u.LastTick)
+    u.LastTick = now
+    u.Data.LongestSession = math.max(tonumber(u.Data.LongestSession) or 0, now - u.Started)
+    u.Data.LastUsed = now
+    if not canUseFiles() then return end
+    pcall(function()
+        ensureFolder(u.Folder)
+        writefile(u.Folder .. "/stats.json", HttpService:JSONEncode(u.Data))
+    end)
+end
+
+function Window:_startUsage()
+    if Prism._usage then return end
+    local data
+    if canUseFiles() then
+        pcall(function()
+            local path = self.GameFolder .. "/stats.json"
+            if isfile(path) then data = HttpService:JSONDecode(readfile(path)) end
+        end)
+    end
+    data = type(data) == "table" and data or {}
+    data.Sessions = (tonumber(data.Sessions) or 0) + 1
+    data.FirstUsed = tonumber(data.FirstUsed) or os.time()
+    data.Features = type(data.Features) == "table" and data.Features or {}
+    local now = os.time()
+    Prism._usage = { Folder = self.GameFolder, Data = data, Started = now, LastTick = now }
+    usageSave()
+    task.spawn(function()
+        while Prism._usage do
+            task.wait(60)
+            usageSave()
+        end
+    end)
+end
+
+-- Final save; the loop above stops with it.
+local function usageStop()
+    if not Prism._usage then return end
+    usageSave()
+    Prism._usage = nil
+end
+
+function Prism:GetUsage()
+    local u = Prism._usage
+    if not u then return nil end
+    local copy = table.clone(u.Data)
+    copy.Features = table.clone(u.Data.Features)
+    copy.TotalSeconds = (tonumber(copy.TotalSeconds) or 0) + math.max(0, os.time() - u.LastTick)
+    copy.SessionSeconds = os.time() - u.Started
+    return copy
+end
+
+-- "3d 4h", "2h 15m", "4m 10s", "12s".
+local function formatDuration(seconds)
+    local s = math.max(0, math.floor(tonumber(seconds) or 0))
+    local d, h, m = s // 86400, s // 3600 % 24, s // 60 % 60
+    if d > 0 then return d .. "d " .. h .. "h" end
+    if h > 0 then return h .. "h " .. m .. "m" end
+    if m > 0 then return m .. "m " .. (s % 60) .. "s" end
+    return s .. "s"
+end
+
+-- "ABCD••••••WXYZ": enough to recognise a key without showing it.
+local function maskKey(key)
+    key = tostring(key)
+    if #key <= 8 then return string.rep("•", #key) end
+    return string.sub(key, 1, 4) .. string.rep("•", 6) .. string.sub(key, -4)
+end
+
 local function makeDraggable(handle, target, conns)
     local dragging, dragStart, startPos = false, nil, nil
     handle.InputBegan:Connect(function(input)
@@ -6127,18 +6412,18 @@ function Prism:CreateWindow(opts)
     self.Visible = true
     self.Title = opts.Title or "Bishop Hub"
     self.ToggleKey, self.ToggleMods = parseBind(opts.ToggleKey or Enum.KeyCode.RightShift)
-    -- Configs live in <ConfigFolder>/<GameId> so every game keeps its own
-    -- set. PerGameConfigs = false shares one folder across games.
-    self.ConfigFolder = opts.ConfigFolder or opts.Folder or "BishopHub"
-    if opts.PerGameConfigs ~= false then
-        self.ConfigFolder = self.ConfigFolder .. "/" .. tostring(game.GameId)
-    end
+    -- Folders (see resolveFolders):
+    --   Bishop Hub/                  RootFolder: interface.json, key.txt
+    --     <Game>/                    GameFolder: autoload, autosave, profiles
+    --       Configs/                 ConfigFolder: one .json per config
+    resolveFolders(self, opts)
+    self:_startUsage()
     self.Columns = opts.Columns or 2
     local size = opts.Size or Vector2.new(640, 460)
     local width, height = size.X, size.Y
     -- The size and scale the user last left the window at win over the
     -- script's defaults.
-    self._interfaceFolder = opts.ConfigFolder or opts.Folder or "BishopHub"
+    self._interfaceFolder = self.RootFolder
     self._rememberSize = opts.RememberSize ~= false
     local saved = self._rememberSize and self:_loadInterface()
     if saved then
@@ -6455,6 +6740,7 @@ function Prism:CreateWindow(opts)
         local ok, img = pcall(Players.GetUserThumbnailAsync, Players, LocalPlayer.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size48x48)
         if ok then avatar.Image = img end
     end)
+    self:_privacyTarget("Avatar", avatar)
     new("Frame", {
         AnchorPoint = Vector2.new(1, 1),
         Position = UDim2.fromScale(1, 1),
@@ -6463,18 +6749,18 @@ function Prism:CreateWindow(opts)
         BorderSizePixel = 0,
         Parent = avatar,
     }, { corner("full"), stroke(Theme.Surface, 2, 0) })
-    new("TextLabel", {
+    self:_privacyTarget("Name", new("TextLabel", {
         Position = UDim2.fromOffset(46, 8),
         Size = UDim2.new(1, -52, 0, 15),
         BackgroundTransparency = 1,
         FontFace = Fonts.Medium,
-        Text = LocalPlayer.DisplayName,
+        Text = "",
         TextColor3 = Theme.Text,
         TextSize = 11,
         TextTruncate = Enum.TextTruncate.AtEnd,
         TextXAlignment = Enum.TextXAlignment.Left,
         Parent = profile,
-    })
+    }))
     table.insert(self._compactHide, profile:FindFirstChildWhichIsA("TextLabel"))
     table.insert(self._compactHide, profileChevron)
     local subRow = new("Frame", {
@@ -6971,6 +7257,9 @@ function Window:SetVisible(visible, viaPill)
     local reduce = Prism.ReduceMotion
     local pill = self._pill
     self:_applyBlur()
+    -- Overlays are draggable only while the menu is open.
+    if not visible then self:_closeBindMenu() end
+    self:_updateOverlayEdit()
 
     if visible then
         -- Grow out of the pill when it's showing, whatever opened the window.
@@ -7898,25 +8187,191 @@ end
 -- ============================================================================
 --  WATERMARK + KEYBIND LIST
 -- ============================================================================
---  Both live outside the window so they stay up while it's hidden, and
---  both can be dragged. They start below Roblox's top bar so they don't
---  cover its buttons.
+--  OVERLAYS: positions, dragging and edit mode
+-- ============================================================================
+--  The watermark, keybind list and active modules list live outside the
+--  window, so they stay up while it's hidden. While the menu is open they're
+--  in edit mode: an accent outline and a "Drag to move" tag show, and they
+--  can be dragged anywhere. On release each one snaps to the nearest screen
+--  corner, keeping its distance from it, so it stays put when the screen
+--  size changes; the module list also lines its text up with that corner.
+--  Positions are saved in <RootFolder>/interface.json.
 -- ============================================================================
 local function topBarHeight()
     local ok, inset = pcall(function() return game:GetService("GuiService"):GetGuiInset() end)
     return ok and inset.Y or 58
 end
 
+local OVERLAY_MARGIN = 12
+
+-- { [name] = { ax, ay, ox, oy } }: the corner (0/1, 0/1) and the offset from it.
+function Window:_overlayPositions()
+    if not Prism._overlayPositions then
+        local saved = self:_loadInterface()
+        Prism._overlayPositions = saved and type(saved.Overlays) == "table" and saved.Overlays or {}
+    end
+    return Prism._overlayPositions
+end
+
+function Window:_placeOverlay(frame, name, default)
+    local p = self:_overlayPositions()[name]
+    if type(p) ~= "table" or #p < 4 then p = default end
+    frame.AnchorPoint = Vector2.new(p[1], p[2])
+    frame.Position = UDim2.new(p[1], p[3], p[2], p[4])
+    return p[1], p[2]
+end
+
+-- Registers a frame as a draggable overlay. onSnap(ax, ay) runs after it
+-- lands, so content can line up with its corner.
+--
+-- The edit outline reuses the frame's own UIStroke (a frame shows only one),
+-- and the "Drag to move" tag lives in the gui beside it, not inside it, so
+-- the frame's list layout doesn't lay the tag out as a row.
+function Window:_overlay(name, frame, default, onSnap)
+    self._overlays = self._overlays or {}
+    local ax, ay = self:_placeOverlay(frame, name, default)
+
+    local edge = frame:FindFirstChildOfClass("UIStroke")
+    local base
+    if edge then
+        base = { Color = "Outline", Transparency = edge.Transparency }
+    else
+        edge = new("UIStroke", {
+            Color = Theme.Accent,
+            Thickness = 1,
+            Transparency = 1,
+            ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+            Parent = frame,
+        })
+        base = { Color = "Accent", Transparency = 1 }
+    end
+    local tag = new("TextLabel", {
+        Size = UDim2.fromOffset(0, 16),
+        AutomaticSize = Enum.AutomaticSize.X,
+        BackgroundColor3 = Theme.Accent,
+        BorderSizePixel = 0,
+        FontFace = Fonts.SemiBold,
+        Text = "Drag to move",
+        TextColor3 = Theme.OnAccent,
+        TextSize = 10,
+        Visible = false,
+        ZIndex = 30,
+        Parent = self.Gui,
+    }, { corner(4), padding(0, 0, 6, 6) })
+    bindAccent(tag, "BackgroundColor3")
+
+    local o = { Name = name, Frame = frame, Stroke = edge, Base = base, Tag = tag, Default = default, OnSnap = onSnap }
+    self._overlays[name] = o
+
+    -- The tag follows the frame: above it in the top half of the screen,
+    -- below it in the bottom half, lined up with the frame's outer side.
+    local function placeTag()
+        local screen, size, abs = self.Gui.AbsoluteSize, frame.AbsoluteSize, frame.AbsolutePosition
+        local right = abs.X + size.X / 2 > screen.X / 2
+        local below = abs.Y + size.Y / 2 > screen.Y / 2
+        tag.AnchorPoint = Vector2.new(right and 1 or 0, below and 0 or 1)
+        tag.Position = UDim2.fromOffset(right and (abs.X + size.X) or abs.X, below and (abs.Y + size.Y + 4) or (abs.Y - 4))
+    end
+    o.PlaceTag = placeTag
+    frame:GetPropertyChangedSignal("AbsolutePosition"):Connect(placeTag)
+    frame:GetPropertyChangedSignal("AbsoluteSize"):Connect(placeTag)
+    frame.Destroying:Connect(function() tag:Destroy() end)
+
+    local dragging, startMouse, startAbs
+    frame.InputBegan:Connect(function(input)
+        if not (self.Visible and isMouseOrTouch(input)) then return end
+        dragging, startMouse, startAbs = true, input.Position, frame.AbsolutePosition
+        tag.Text = "Release to drop"
+    end)
+    table.insert(self._conns, UserInputService.InputChanged:Connect(function(input)
+        if not (dragging and isMove(input)) then return end
+        local screen, size = self.Gui.AbsoluteSize, frame.AbsoluteSize
+        local delta = input.Position - startMouse
+        local x = math.clamp(startAbs.X + delta.X, 0, math.max(0, screen.X - size.X))
+        local y = math.clamp(startAbs.Y + delta.Y, 0, math.max(0, screen.Y - size.Y))
+        frame.AnchorPoint = Vector2.zero
+        frame.Position = UDim2.fromOffset(x, y)
+    end))
+    table.insert(self._conns, UserInputService.InputEnded:Connect(function(input)
+        if not (dragging and isMouseOrTouch(input)) then return end
+        dragging = false
+        tag.Text = "Drag to move"
+        self:_snapOverlay(o)
+    end))
+
+    if onSnap then onSnap(ax, ay) end
+    task.defer(placeTag)
+    self:_updateOverlayEdit()
+    return o
+end
+
+-- Shows or hides one overlay's edit outline and tag.
+function Window:_overlayEditState(o, on)
+    o.Tag.Visible = on
+    if on then
+        o.Stroke.Color = Theme.Accent
+        tween(o.Stroke, 0.2, { Transparency = 0.35 })
+        o.PlaceTag()
+    else
+        o.Stroke.Color = Theme[o.Base.Color]
+        o.Stroke.Transparency = o.Base.Transparency
+    end
+end
+
+-- Re-anchors an overlay to its nearest corner without moving it on screen.
+function Window:_snapOverlay(o)
+    local frame = o.Frame
+    local screen, size, abs = self.Gui.AbsoluteSize, frame.AbsoluteSize, frame.AbsolutePosition
+    local cx, cy = abs.X + size.X / 2, abs.Y + size.Y / 2
+    local ax = cx > screen.X / 2 and 1 or 0
+    local ay = cy > screen.Y / 2 and 1 or 0
+    local ox = ax == 1 and (abs.X + size.X - screen.X) or abs.X
+    local oy = ay == 1 and (abs.Y + size.Y - screen.Y) or abs.Y
+    -- Close to a side edge or the bottom: sit exactly on the margin.
+    if math.abs(ox) < OVERLAY_MARGIN * 2 then ox = ax == 1 and -OVERLAY_MARGIN or OVERLAY_MARGIN end
+    if ay == 1 and math.abs(oy) < OVERLAY_MARGIN * 2 then oy = -OVERLAY_MARGIN end
+    local p = { ax, ay, math.floor(ox + 0.5), math.floor(oy + 0.5) }
+    self:_overlayPositions()[o.Name] = p
+    frame.AnchorPoint = Vector2.new(ax, ay)
+    frame.Position = UDim2.new(ax, p[3], ay, p[4])
+    if o.OnSnap then o.OnSnap(ax, ay) end
+    self:_saveInterface()
+end
+
+-- Edit mode is on while the menu is open.
+function Window:_updateOverlayEdit()
+    local editing = self.Visible and not self._unloaded
+    for _, o in pairs(self._overlays or {}) do
+        o.Frame.Active = editing
+        self:_overlayEditState(o, editing and o.Frame.Visible)
+    end
+    -- These two decide their own visibility and set their edit state.
+    self:_refreshModules()
+    self:_refreshKeybinds()
+end
+
+-- Puts every overlay back where it starts.
+function Window:ResetOverlayPositions()
+    local positions = self:_overlayPositions()
+    for name, o in pairs(self._overlays or {}) do
+        positions[name] = nil
+        local ax, ay = self:_placeOverlay(o.Frame, name, o.Default)
+        if o.OnSnap then o.OnSnap(ax, ay) end
+    end
+    self:_saveInterface()
+end
+
+-- ============================================================================
+--  WATERMARK
+-- ============================================================================
 function Window:SetWatermark(visible)
     if visible and not self._watermark then
         self._wmItems = self._wmItems or { FPS = true, Ping = true, Time = true }
         local pill = new("Frame", {
-            Position = UDim2.fromOffset(16, topBarHeight() + 10),
             Size = UDim2.fromOffset(0, 26),
             AutomaticSize = Enum.AutomaticSize.X,
             BackgroundColor3 = Theme.Surface,
             BorderSizePixel = 0,
-            Active = true,
             Parent = self.Gui,
         }, {
             corner(6),
@@ -7959,9 +8414,9 @@ function Window:SetWatermark(visible)
             LayoutOrder = 3,
             Parent = pill,
         })
-        makeDraggable(pill, pill, self._conns)
-
         self._watermark = pill
+        self:_overlay("Watermark", pill, { 0, 0, 16, topBarHeight() + 10 })
+
         local SEP = '  <font transparency="0.7">|</font>  '
         task.spawn(function()
             while pill.Parent do
@@ -7978,6 +8433,7 @@ function Window:SetWatermark(visible)
     elseif self._watermark then
         self._watermark.Visible = visible
     end
+    self:_updateOverlayEdit()
 end
 
 -- Which live readouts the watermark shows: any of "FPS", "Ping", "Time", "Players".
@@ -7986,37 +8442,290 @@ function Window:SetWatermarkItems(list)
     for _, name in ipairs(list) do self._wmItems[name] = true end
 end
 
+-- ============================================================================
+--  BIND MENU
+-- ============================================================================
+--  Opens from a toggle's key chip or a row in the keybind list: pick how the
+--  key behaves (Toggle / Hold / Always), bind a new key, or clear it.
+-- ============================================================================
+function Window:_closeBindMenu()
+    local m = self._bindMenu
+    if not m then return end
+    self._bindMenu = nil
+    for _, c in ipairs(m.Conns) do c:Disconnect() end
+    tween(m.Scale, 0.1, { Scale = 0.96 })
+    tween(m.Frame, 0.1, { GroupTransparency = 1 }).Completed:Connect(function() m.Frame:Destroy() end)
+end
+
+function Window:_openBindMenu(el, anchor)
+    self:_closeBindMenu()
+    self:_hideTooltip()
+    local WIDTH = 210
+    local frame = new("CanvasGroup", {
+        Size = UDim2.fromOffset(WIDTH, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+        BackgroundColor3 = Theme.Surface,
+        BorderSizePixel = 0,
+        GroupTransparency = 1,
+        Active = true,
+        ZIndex = 60,
+        Parent = self.Gui,
+    }, {
+        corner(8),
+        outline(0.85),
+        padding(6, 6, 6, 6),
+        new("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }),
+    })
+    local scale = new("UIScale", { Scale = 0.96, Parent = frame })
+    local m = { Frame = frame, Scale = scale, Conns = {} }
+    self._bindMenu = m
+    local order = 0
+    local function nextOrder() order += 1 return order end
+
+    -- Header: feature name and its key.
+    local head = new("Frame", {
+        Size = UDim2.new(1, 0, 0, 34),
+        BackgroundTransparency = 1,
+        LayoutOrder = nextOrder(),
+        Parent = frame,
+    }, { padding(2, 4, 6, 6) })
+    new("TextLabel", {
+        Size = UDim2.new(1, 0, 0, 15),
+        BackgroundTransparency = 1,
+        FontFace = Fonts.SemiBold,
+        Text = el.Name or "Keybind",
+        TextColor3 = Theme.Text,
+        TextSize = 12,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = head,
+    })
+    new("TextLabel", {
+        Position = UDim2.fromOffset(0, 15),
+        Size = UDim2.new(1, 0, 0, 13),
+        BackgroundTransparency = 1,
+        FontFace = Fonts.Regular,
+        Text = el.Key and ("Key  " .. bindLabel(el.Key, el.Mods)) or "No key bound",
+        TextColor3 = Theme.Muted,
+        TextSize = 11,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = head,
+    })
+
+    local function separator()
+        new("Frame", {
+            Size = UDim2.new(1, 0, 0, 9),
+            BackgroundTransparency = 1,
+            LayoutOrder = nextOrder(),
+            Parent = frame,
+        }, {
+            new("Frame", {
+                AnchorPoint = Vector2.new(0, 0.5),
+                Position = UDim2.fromScale(0, 0.5),
+                Size = UDim2.new(1, 0, 0, 1),
+                BackgroundColor3 = Theme.Stroke,
+                BorderSizePixel = 0,
+            }),
+        })
+    end
+    local function hoverable(button)
+        button.MouseEnter:Connect(function() tween(button, 0.1, { BackgroundTransparency = 0 }) end)
+        button.MouseLeave:Connect(function() tween(button, 0.15, { BackgroundTransparency = 1 }) end)
+    end
+
+    separator()
+    local radios = {}
+    local function renderRadios()
+        for mode, r in pairs(radios) do
+            local on = el.Mode == mode
+            tween(r.Dot, 0.15, { Size = on and UDim2.fromOffset(6, 6) or UDim2.fromOffset(0, 0) })
+            r.Ring.Color = on and Theme.Accent or Theme.Stroke
+            r.Icon.ImageColor3 = on and Theme.Accent or Theme.SubText
+            r.Name.TextColor3 = on and Theme.Text or Theme.SubText
+        end
+    end
+    for _, mode in ipairs(KEY_MODES) do
+        local info = KEY_MODE_INFO[mode]
+        local button = new("TextButton", {
+            Size = UDim2.new(1, 0, 0, 36),
+            BackgroundColor3 = Theme.ElementHover,
+            BackgroundTransparency = 1,
+            AutoButtonColor = false,
+            Text = "",
+            LayoutOrder = nextOrder(),
+            Parent = frame,
+        }, { corner(5) })
+        hoverable(button)
+        local ic = icon(info.Icon, 14, Theme.SubText, {
+            AnchorPoint = Vector2.new(0, 0.5),
+            Position = UDim2.new(0, 8, 0.5, 0),
+            Parent = button,
+        })
+        local name = new("TextLabel", {
+            Position = UDim2.fromOffset(30, 4),
+            Size = UDim2.new(1, -56, 0, 15),
+            BackgroundTransparency = 1,
+            FontFace = Fonts.Medium,
+            Text = mode,
+            TextColor3 = Theme.SubText,
+            TextSize = 12,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            Parent = button,
+        })
+        new("TextLabel", {
+            Position = UDim2.fromOffset(30, 19),
+            Size = UDim2.new(1, -56, 0, 12),
+            BackgroundTransparency = 1,
+            FontFace = Fonts.Regular,
+            Text = info.Text,
+            TextColor3 = Theme.Muted,
+            TextSize = 10,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            Parent = button,
+        })
+        local ringFrame = new("Frame", {
+            AnchorPoint = Vector2.new(1, 0.5),
+            Position = UDim2.new(1, -8, 0.5, 0),
+            Size = UDim2.fromOffset(12, 12),
+            BackgroundTransparency = 1,
+            Parent = button,
+        }, { corner("full") })
+        local ring = new("UIStroke", { Color = Theme.Stroke, Thickness = 1, Parent = ringFrame })
+        local dot = new("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(0.5, 0.5),
+            Size = UDim2.fromOffset(0, 0),
+            BackgroundColor3 = Theme.Accent,
+            BorderSizePixel = 0,
+            Parent = ringFrame,
+        }, { corner("full") })
+        bindAccent(dot, "BackgroundColor3")
+        radios[mode] = { Dot = dot, Ring = ring, Icon = ic, Name = name }
+        button.MouseButton1Click:Connect(function()
+            playSound("Click", 1.1)
+            el:SetMode(mode)
+            renderRadios()
+            task.delay(0.12, function()
+                if self._bindMenu == m then self:_closeBindMenu() end
+            end)
+        end)
+    end
+    renderRadios()
+
+    separator()
+    local function action(text, iconName, enabled, fn)
+        local button = new("TextButton", {
+            Size = UDim2.new(1, 0, 0, 26),
+            BackgroundColor3 = Theme.ElementHover,
+            BackgroundTransparency = 1,
+            AutoButtonColor = false,
+            Text = "",
+            LayoutOrder = nextOrder(),
+            Parent = frame,
+        }, { corner(5) })
+        if enabled then hoverable(button) end
+        local color = enabled and Theme.SubText or Theme.Muted
+        icon(iconName, 13, color, {
+            AnchorPoint = Vector2.new(0, 0.5),
+            Position = UDim2.new(0, 8, 0.5, 0),
+            ImageTransparency = enabled and 0 or 0.5,
+            Parent = button,
+        })
+        new("TextLabel", {
+            Position = UDim2.fromOffset(30, 0),
+            Size = UDim2.new(1, -30, 1, 0),
+            BackgroundTransparency = 1,
+            FontFace = Fonts.Medium,
+            Text = text,
+            TextColor3 = color,
+            TextTransparency = enabled and 0 or 0.4,
+            TextSize = 12,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            Parent = button,
+        })
+        button.MouseButton1Click:Connect(function()
+            if not enabled then return end
+            playSound("Click", 1)
+            self:_closeBindMenu()
+            fn()
+        end)
+    end
+    action(el.Key and "Change key" or "Bind a key", "keyboard", el._listen ~= nil, function() el:_listen() end)
+    action("Clear key", "x", el.Key ~= nil, function() el:SetKey(nil) end)
+
+    -- Under the anchor, right edges lined up; above it if there's no room.
+    local function place()
+        local screen = self.Gui.AbsoluteSize
+        local a, s = anchor.AbsolutePosition, anchor.AbsoluteSize
+        local h = frame.AbsoluteSize.Y
+        local x = math.clamp(a.X + s.X - WIDTH, 8, math.max(8, screen.X - WIDTH - 8))
+        local y = a.Y + s.Y + 6
+        if y + h > screen.Y - 8 then y = a.Y - h - 6 end
+        frame.Position = UDim2.fromOffset(x, math.max(8, y))
+    end
+    place()
+    task.defer(place)
+    tween(scale, 0.16, { Scale = 1 }, Enum.EasingStyle.Back)
+    tween(frame, 0.12, { GroupTransparency = 0 })
+
+    -- A click anywhere else, Escape, or hiding the menu closes it.
+    local function inside(gui, pos)
+        local p, s = gui.AbsolutePosition, gui.AbsoluteSize
+        return pos.X >= p.X and pos.X <= p.X + s.X and pos.Y >= p.Y and pos.Y <= p.Y + s.Y
+    end
+    local opened = os.clock()
+    table.insert(m.Conns, UserInputService.InputBegan:Connect(function(input)
+        if input.KeyCode == Enum.KeyCode.Escape then return self:_closeBindMenu() end
+        if not isMouseOrTouch(input) and input.UserInputType ~= Enum.UserInputType.MouseButton2 then return end
+        if os.clock() - opened < 0.05 then return end
+        -- The gui ignores the top-bar inset, like GetMouseLocation; touch
+        -- positions don't count the inset, so it's added back.
+        local p = UserInputService:GetMouseLocation()
+        if input.UserInputType == Enum.UserInputType.Touch then
+            p = Vector2.new(input.Position.X, input.Position.Y + topBarHeight())
+        end
+        if not inside(frame, p) then self:_closeBindMenu() end
+    end))
+end
+
+-- ============================================================================
+--  KEYBIND LIST
+-- ============================================================================
+--  Every bound feature with its key and mode; lit rows are on. While the menu
+--  is open, click a toggle's row to change its mode or key.
+--  Window:SetKeybindList(on), Window:SetKeybindListOptions{ Show = "All" | "Active" }
+-- ============================================================================
 function Window:SetKeybindList(visible)
     self._keybindListOn = visible
     if visible and not self._keybindList then
         local panel = new("Frame", {
-            Position = UDim2.fromOffset(16, topBarHeight() + 44),
-            Size = UDim2.fromOffset(230, 0),
+            Size = UDim2.fromOffset(214, 0),
             AutomaticSize = Enum.AutomaticSize.Y,
             BackgroundColor3 = Theme.Surface,
+            BackgroundTransparency = 0.04,
             BorderSizePixel = 0,
-            Active = true,
             Parent = self.Gui,
         }, {
-            corner(9),
+            corner(8),
             outline(0.88),
-            padding(10, 10, 12, 12),
-            new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }),
+            padding(8, 8, 10, 10),
+            new("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder }),
         })
         local head = new("Frame", {
-            Size = UDim2.new(1, 0, 0, 18),
+            Size = UDim2.new(1, 0, 0, 22),
             BackgroundTransparency = 1,
             LayoutOrder = 0,
             Parent = panel,
         })
         bindAccent(icon("keyboard", 14, Theme.Accent, {
             AnchorPoint = Vector2.new(0, 0.5),
-            Position = UDim2.fromScale(0, 0.5),
+            Position = UDim2.new(0, 0, 0.5, -2),
             Parent = head,
         }), "ImageColor3")
         new("TextLabel", {
             Position = UDim2.fromOffset(22, 0),
-            Size = UDim2.new(1, -22, 1, 0),
+            Size = UDim2.new(1, -70, 1, -4),
             BackgroundTransparency = 1,
             FontFace = Fonts.SemiBold,
             Text = "Keybinds",
@@ -8025,65 +8734,188 @@ function Window:SetKeybindList(visible)
             TextXAlignment = Enum.TextXAlignment.Left,
             Parent = head,
         })
-        makeDraggable(panel, panel, self._conns)
+        local count = new("TextLabel", {
+            AnchorPoint = Vector2.new(1, 0),
+            Position = UDim2.fromScale(1, 0),
+            Size = UDim2.new(0, 60, 1, -4),
+            BackgroundTransparency = 1,
+            FontFace = Fonts.Medium,
+            Text = "",
+            TextColor3 = Theme.Muted,
+            TextSize = 11,
+            TextXAlignment = Enum.TextXAlignment.Right,
+            Parent = head,
+        })
+        local line = new("Frame", {
+            AnchorPoint = Vector2.new(0, 1),
+            Position = UDim2.fromScale(0, 1),
+            Size = UDim2.new(1, 0, 0, 1),
+            BackgroundColor3 = Theme.Stroke,
+            BorderSizePixel = 0,
+            Parent = head,
+        })
+        local empty = new("TextLabel", {
+            Size = UDim2.new(1, 0, 0, 30),
+            BackgroundTransparency = 1,
+            FontFace = Fonts.Regular,
+            Text = "Right-click a toggle to bind a key.",
+            TextColor3 = Theme.Muted,
+            TextSize = 11,
+            TextWrapped = true,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            LayoutOrder = 1,
+            Visible = false,
+            Parent = panel,
+        })
         self._keybindList = panel
+        self._keybindParts = { Count = count, Empty = empty, Line = line, Rows = {} }
+        self._keybindShow = self._keybindShow or "All"
+        self:_overlay("Keybinds", panel, { 0, 0, 16, topBarHeight() + 46 })
     end
     self:_refreshKeybinds()
+    self:_updateOverlayEdit()
+end
+
+--  Show = "All": every bound key.  "Active": only features that are on.
+function Window:SetKeybindListOptions(opts)
+    opts = opts or {}
+    if opts.Show == "All" or opts.Show == "Active" then self._keybindShow = opts.Show end
+    self:_refreshKeybinds()
+end
+
+local function keybindRow(self, parent)
+    local row = new("TextButton", {
+        Size = UDim2.new(1, 0, 0, 22),
+        BackgroundColor3 = Theme.ElementHover,
+        BackgroundTransparency = 1,
+        AutoButtonColor = false,
+        Text = "",
+        Parent = parent,
+    }, { corner(4) })
+    local dot = new("Frame", {
+        AnchorPoint = Vector2.new(0, 0.5),
+        Position = UDim2.new(0, 4, 0.5, 0),
+        Size = UDim2.fromOffset(6, 6),
+        BackgroundColor3 = Theme.Stroke,
+        BorderSizePixel = 0,
+        Parent = row,
+    }, { corner("full") })
+    local name = new("TextLabel", {
+        Position = UDim2.fromOffset(16, 0),
+        Size = UDim2.new(1, -16, 1, 0),
+        BackgroundTransparency = 1,
+        FontFace = Fonts.Medium,
+        Text = "",
+        TextColor3 = Theme.Muted,
+        TextSize = 12,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = row,
+    })
+    local right = new("Frame", {
+        AnchorPoint = Vector2.new(1, 0.5),
+        Position = UDim2.new(1, -2, 0.5, 0),
+        Size = UDim2.fromOffset(0, 16),
+        AutomaticSize = Enum.AutomaticSize.X,
+        BackgroundTransparency = 1,
+        Parent = row,
+    }, {
+        new("UIListLayout", {
+            FillDirection = Enum.FillDirection.Horizontal,
+            HorizontalAlignment = Enum.HorizontalAlignment.Right,
+            VerticalAlignment = Enum.VerticalAlignment.Center,
+            Padding = UDim.new(0, 5),
+            SortOrder = Enum.SortOrder.LayoutOrder,
+        }),
+    })
+    local mode = new("TextLabel", {
+        Size = UDim2.fromOffset(0, 16),
+        AutomaticSize = Enum.AutomaticSize.X,
+        BackgroundTransparency = 1,
+        FontFace = Fonts.Regular,
+        Text = "",
+        TextColor3 = Theme.Muted,
+        TextSize = 10,
+        LayoutOrder = 1,
+        Parent = right,
+    })
+    local key = chip({
+        Size = UDim2.fromOffset(0, 16),
+        AutomaticSize = Enum.AutomaticSize.X,
+        LayoutOrder = 2,
+        Parent = right,
+    })
+    padding(0, 0, 5, 5).Parent = key
+    local r = { Row = row, Dot = dot, Name = name, Mode = mode, Key = key, Right = right }
+    row.MouseEnter:Connect(function()
+        if self.Visible and r.El and r.El.SetMode then tween(row, 0.1, { BackgroundTransparency = 0 }) end
+    end)
+    row.MouseLeave:Connect(function() tween(row, 0.15, { BackgroundTransparency = 1 }) end)
+    row.MouseButton1Click:Connect(function()
+        if self.Visible and r.El and r.El.SetMode then self:_openBindMenu(r.El, row) end
+    end)
+    return r
 end
 
 function Window:_refreshKeybinds()
     local panel = self._keybindList
     if not panel then return end
-    for _, c in ipairs(panel:GetChildren()) do
-        if c.Name == "Entry" then c:Destroy() end
-    end
-    local count = 0
+    local parts = self._keybindParts
+    local activeOnly = self._keybindShow == "Active"
+    local editing = self.Visible
+
+    -- Toggles with a key or set to Always, then standalone Keybind elements.
+    local items, total, on = {}, 0, 0
     for _, t in ipairs(self._bindables) do
-        if t.Key then
-            count += 1
-            local entry = new("Frame", {
-                Name = "Entry",
-                Size = UDim2.new(1, 0, 0, 20),
-                BackgroundTransparency = 1,
-                LayoutOrder = count,
-                Parent = panel,
-            })
-            local dot = new("Frame", {
-                AnchorPoint = Vector2.new(0, 0.5),
-                Position = UDim2.new(0, 3, 0.5, 0),
-                Size = UDim2.fromOffset(6, 6),
-                BackgroundColor3 = t.Value and Theme.Accent or Theme.Stroke,
-                BorderSizePixel = 0,
-                Parent = entry,
-            }, { corner("full") })
-            if t.Value then bindAccent(dot, "BackgroundColor3") end
-            new("TextLabel", {
-                Position = UDim2.fromOffset(16, 0),
-                Size = UDim2.new(1, -70, 1, 0),
-                BackgroundTransparency = 1,
-                FontFace = Fonts.Regular,
-                Text = t.Name or "",
-                TextColor3 = t.Value and Theme.Text or Theme.Muted,
-                TextSize = 12,
-                TextTruncate = Enum.TextTruncate.AtEnd,
-                TextXAlignment = Enum.TextXAlignment.Left,
-                Parent = entry,
-            })
-            new("TextLabel", {
-                AnchorPoint = Vector2.new(1, 0),
-                Size = UDim2.new(0, 50, 1, 0),
-                Position = UDim2.fromScale(1, 0),
-                BackgroundTransparency = 1,
-                FontFace = Fonts.Medium,
-                Text = "[" .. bindLabel(t.Key, t.Mods, true) .. "]",
-                TextColor3 = Theme.SubText,
-                TextSize = 11,
-                TextXAlignment = Enum.TextXAlignment.Right,
-                Parent = entry,
-            })
+        if t.Key or t.Mode == "Always" then
+            total += 1
+            if t.Value then on += 1 end
+            if t.Value or not activeOnly then table.insert(items, t) end
         end
     end
-    panel.Visible = self._keybindListOn and count > 0
+    for _, k in ipairs(self._keybinds) do
+        if k.Value and not k._isMenu then
+            total += 1
+            if not activeOnly then table.insert(items, k) end
+        end
+    end
+
+    local rows = parts.Rows
+    for i, el in ipairs(items) do
+        local r = rows[i] or keybindRow(self, panel)
+        rows[i] = r
+        r.El = el
+        r.Row.LayoutOrder = 10 + i
+        r.Row.Visible = true
+        local isToggle = el.SetMode ~= nil
+        local lit = isToggle and el.Value
+        r.Name.Text = el.Name or "Keybind"
+        r.Name.TextColor3 = lit and Theme.Text or Theme.SubText
+        r.Dot.BackgroundColor3 = lit and Theme.Accent or Theme.Stroke
+        r.Dot.BackgroundTransparency = isToggle and 0 or 1
+        local key = isToggle and el.Key or (not isToggle and el.Value)
+        local keyText = key and bindLabel(key, el.Mods, true) or nil
+        r.Key.Visible = keyText ~= nil
+        r.Key.Text = keyText or ""
+        r.Key.TextColor3 = lit and Theme.Text or Theme.SubText
+        r.Mode.Text = isToggle and string.lower(el.Mode or "Toggle") or "press"
+        r.Mode.TextColor3 = (isToggle and el.Mode == "Always") and Theme.Accent or Theme.Muted
+        r.Row.Active = editing
+        r.Row.AutoButtonColor = false
+    end
+    for i = #items + 1, #rows do
+        rows[i].Row.Visible = false
+        rows[i].El = nil
+    end
+
+    parts.Count.Text = total > 0 and (on .. " / " .. total .. " on") or ""
+    parts.Empty.Text = total == 0 and "Right-click a toggle to bind a key." or "Nothing on right now."
+    parts.Empty.Visible = #items == 0 and editing
+    parts.Line.Visible = #items > 0 or editing
+    -- Outside the menu it only shows when there's something to show.
+    panel.Visible = self._keybindListOn and (#items > 0 or editing)
+    local o = self._overlays and self._overlays.Keybinds
+    if o then self:_overlayEditState(o, editing and panel.Visible) end
 end
 
 -- ============================================================================
@@ -8093,21 +8925,8 @@ end
 --  Toggle keybinds are saved alongside their toggle. ExportConfig and
 --  ImportConfig move the same data through a string (clipboard sharing).
 -- ============================================================================
-local function canUseFiles()
-    return writefile and readfile and isfile and isfolder and makefolder
-end
-
--- makefolder for a nested path ("Prism/12345"), one level at a time.
-local function ensureFolder(path)
-    local built = ""
-    for part in string.gmatch(path, "[^/]+") do
-        built = built == "" and part or (built .. "/" .. part)
-        if not isfolder(built) then makefolder(built) end
-    end
-end
-
--- The window size (resize grip) and UI scale the user chose, kept per
--- script in <ConfigFolder>/interface.json so they survive re-executing.
+-- The window size (resize grip), UI scale and overlay positions the user
+-- chose, kept in <RootFolder>/interface.json so they survive re-executing.
 -- CreateWindow{ RememberSize = false } turns it off.
 function Window:_loadInterface()
     if not canUseFiles() then return nil end
@@ -8120,14 +8939,18 @@ function Window:_loadInterface()
 end
 
 function Window:_saveInterface()
-    if not canUseFiles() or self._unloaded or not self._rememberSize then return end
+    if not canUseFiles() or self._unloaded then return end
     pcall(function()
+        local data = self:_loadInterface() or {}
+        if self._rememberSize then
+            data.Width = math.floor(self._width + 0.5)
+            data.Height = math.floor(self._height + 0.5)
+            data.Scale = self._userScale
+        end
+        data.Overlays = Prism._overlayPositions or data.Overlays
+        data.Profile = Prism._privacy or data.Profile
         ensureFolder(self._interfaceFolder)
-        writefile(self._interfaceFolder .. "/interface.json", HttpService:JSONEncode({
-            Width = math.floor(self._width + 0.5),
-            Height = math.floor(self._height + 0.5),
-            Scale = self._userScale,
-        }))
+        writefile(self._interfaceFolder .. "/interface.json", HttpService:JSONEncode(data))
     end)
 end
 
@@ -8141,7 +8964,7 @@ local function serializeFlags()
             v = { __color = v:ToHex() }
         end
         data[flag] = v
-        if el.Key then data[flag .. "::key"] = { bindText(el.Key, el.Mods), el.Mode } end
+        if el.Key or (el.SetMode and el.Mode == "Always") then data[flag .. "::key"] = { bindText(el.Key, el.Mods), el.Mode } end
     end
     return data
 end
@@ -8152,13 +8975,17 @@ local function applyFlags(data)
     if data.Prism_Theme and Prism.Flags.Prism_Theme then
         Prism.Flags.Prism_Theme:Set(data.Prism_Theme)
     end
+    -- Values first, then toggle keys, so an "Always" mode wins over a value.
+    local wasBulk = Prism._bulkSet
+    Prism._bulkSet = true
+    local keys = {}
     for flag, v in pairs(data) do
         if flag == "Prism_Theme" then continue end
         local base, isKey = string.match(flag, "^(.-)::(key)$")
         local el = Prism.Flags[base or flag]
         if el then
             if isKey then
-                if el.SetKey then el:SetKey(v[1], v[2]) end
+                if el.SetKey then table.insert(keys, { el, v }) end
             elseif el.Set then
                 if typeof(v) == "table" and v.__enum then v = v.__enum end -- bind text; Set parses it
                 if typeof(v) == "table" and v.__color then v = Color3.fromHex(v.__color) end
@@ -8166,6 +8993,8 @@ local function applyFlags(data)
             end
         end
     end
+    for _, k in ipairs(keys) do pcall(k[1].SetKey, k[1], k[2][1], k[2][2]) end
+    Prism._bulkSet = wasBulk
 end
 
 -- How many settings differ between two serializeFlags() snapshots.
@@ -8257,7 +9086,7 @@ function Window:DeleteConfig(name)
 end
 
 -- Profiles: a config bound to this account loads on start, ahead of the
--- plain autoload. Stored in <ConfigFolder>/profiles.json as
+-- plain autoload. Stored in <GameFolder>/profiles.json as
 -- { Account = { [userId] = name } }.
 local PROFILE_SCOPES = { Account = true }
 
@@ -8267,7 +9096,7 @@ end
 
 function Window:_readProfiles()
     local data = { Account = {} }
-    local path = self.ConfigFolder .. "/profiles.json"
+    local path = self.GameFolder .. "/profiles.json"
     if canUseFiles() and isfile(path) then
         local ok, saved = pcall(HttpService.JSONDecode, HttpService, readfile(path))
         if ok and typeof(saved) == "table" then
@@ -8282,8 +9111,8 @@ function Window:SetProfile(scope, name)
     if not (canUseFiles() and PROFILE_SCOPES[scope]) then return false end
     local data = self:_readProfiles()
     data[scope][profileId(scope)] = name
-    ensureFolder(self.ConfigFolder)
-    writefile(self.ConfigFolder .. "/profiles.json", HttpService:JSONEncode(data))
+    ensureFolder(self.GameFolder)
+    writefile(self.GameFolder .. "/profiles.json", HttpService:JSONEncode(data))
     return true
 end
 
@@ -8305,7 +9134,7 @@ function Window:RenameConfig(old, new)
     if isfile(to) then return false, "A config called " .. new .. " already exists." end
     writefile(to, readfile(from))
     delfile(from)
-    local autoPath = self.ConfigFolder .. "/autoload.txt"
+    local autoPath = self.GameFolder .. "/autoload.txt"
     if isfile(autoPath) and readfile(autoPath) == old then writefile(autoPath, new) end
     if self:GetProfile("Account") == old then self:SetProfile("Account", new) end
     if self.ActiveConfig == old then self.ActiveConfig = new end
@@ -8430,6 +9259,49 @@ function Window:SettingsTab(opts)
         Flag = "Prism_Border",
         Callback = function(style) if style then self:SetBorderStyle(style) end end,
     })
+    look:Button({
+        Name = "Reset appearance",
+        Icon = "rotate-ccw",
+        Description = "Theme, font, accent, scale, opacity, blur and border back to their defaults.",
+        Confirm = true,
+        ConfirmText = "Click again to reset",
+        Callback = function()
+            -- Theme first: it sets the accent, which is then reset after it.
+            for _, flag in ipairs({ "Prism_Theme", "Prism_Font", "Prism_Accent", "Prism_Scale", "Prism_Opacity", "Prism_Blur", "Prism_Border" }) do
+                local el, d = Prism.Flags[flag], Prism._defaults[flag]
+                if el and el.Set and d then pcall(el.Set, el, d.Value) end
+            end
+            Prism:Notify({ Title = "Appearance reset", Content = "Back to the default look.", Type = "Success" })
+        end,
+    })
+
+    -- Profile ----------------------------------------------------------------
+    -- Not flagged: privacy lives in interface.json, not in configs, so a
+    -- shared config can't change it. The controls start from the saved state.
+    local profileSection = tab:Section({ Name = "Profile", Icon = "user", Side = "Left" })
+    local privacy = Prism:GetPrivacy()
+    profileSection:Toggle({
+        Name = "Hide my name",
+        HideFromList = true,
+        Description = "Shows " .. self.Title .. " instead of your name on the profile card and Home.",
+        Default = privacy.HideName,
+        Callback = function(on) Prism:SetPrivacy({ HideName = on }) end,
+    })
+    profileSection:Toggle({
+        Name = "Hide my avatar",
+        HideFromList = true,
+        Description = "Shows the hub logo instead of your avatar.",
+        Default = privacy.HideIcon,
+        Callback = function(on) Prism:SetPrivacy({ HideIcon = on }) end,
+    })
+    profileSection:Textbox({
+        Name = "Nickname",
+        Placeholder = LocalPlayer.DisplayName,
+        Default = privacy.Nickname,
+        MaxLength = 32,
+        Description = "Shown instead of your display name. Leave empty to use your Roblox name. Hide my name wins over it.",
+        Callback = function(text) Prism:SetPrivacy({ Nickname = text }) end,
+    })
 
     -- Behaviour -------------------------------------------------------------
     local behave = tab:Section({ Name = "Behaviour", Icon = "sliders", Side = "Left" })
@@ -8509,19 +9381,76 @@ function Window:SettingsTab(opts)
         Flag = "Prism_WatermarkItems",
         Callback = function(list) self:SetWatermarkItems(list) end,
     })
-    overlay:Toggle({
+    local keybindToggle = overlay:Toggle({
         Name = "Keybind list",
         HideFromList = true,
-        Description = "Toggles you've bound to a key. Right-click a toggle to bind it.",
+        Description = "Your bound keys and how each one works. While the menu is open, click a row to change it, or drag the list to move it.",
         Flag = "Prism_KeybindList",
         Callback = function(on) self:SetKeybindList(on) end,
     })
-    overlay:Toggle({
+    local keybindOpts = keybindToggle:AddSettings()
+    keybindOpts:Segmented({
+        Name = "Show",
+        Options = { "All", "Active" },
+        Default = "All",
+        Description = "Every bound key, or only features that are on.",
+        Flag = "Prism_KeybindShow",
+        Callback = function(v) self:SetKeybindListOptions({ Show = v }) end,
+    })
+
+    local moduleToggle = overlay:Toggle({
         Name = "Active modules",
         HideFromList = true,
-        Description = "Lists every feature that's on in the top-right corner.",
+        Description = "Lists every feature that's on. While the menu is open, drag it to any corner.",
         Flag = "Prism_ModuleList",
         Callback = function(on) self:SetModuleList(on) end,
+    })
+    local moduleOpts = moduleToggle:AddSettings()
+    moduleOpts:Segmented({
+        Name = "Sort",
+        Options = { "Length", "Name" },
+        Default = "Length",
+        Description = "Longest name first, or A to Z.",
+        Flag = "Prism_ModuleSort",
+        Callback = function(v) self:SetModuleListOptions({ Sort = v }) end,
+    })
+    moduleOpts:Slider({
+        Name = "Text size",
+        Min = 10, Max = 18, Increment = 1, Default = 13, Suffix = "px",
+        Flag = "Prism_ModuleSize",
+        Callback = function(v) self:SetModuleListOptions({ TextSize = v }) end,
+    })
+    moduleOpts:Toggle({
+        Name = "Show keybinds",
+        HideFromList = true,
+        Style = "Checkbox",
+        Description = "The bound key after each name.",
+        Flag = "Prism_ModuleKeys",
+        Callback = function(on) self:SetModuleListOptions({ ShowKeys = on }) end,
+    })
+    moduleOpts:Toggle({
+        Name = "Background",
+        HideFromList = true,
+        Style = "Checkbox",
+        Default = true,
+        Description = "A dark backing behind each line.",
+        Flag = "Prism_ModuleBg",
+        Callback = function(on) self:SetModuleListOptions({ Background = on }) end,
+    })
+    moduleOpts:Toggle({
+        Name = "Accent bar",
+        HideFromList = true,
+        Style = "Checkbox",
+        Default = true,
+        Description = "A coloured bar on the outer edge.",
+        Flag = "Prism_ModuleBar",
+        Callback = function(on) self:SetModuleListOptions({ AccentBar = on }) end,
+    })
+    overlay:Button({
+        Name = "Reset overlay positions",
+        Icon = "rotate-ccw",
+        Description = "Puts the watermark, keybind list and module list back where they started.",
+        Callback = function() self:ResetOverlayPositions() end,
     })
     overlay:Segmented({
         Name = "Notifications",
@@ -8595,7 +9524,7 @@ function Window:SettingsTab(opts)
     -- Imports from anywhere (Window:ImportAny) land in the list, selected.
     self._onConfigSaved = function(name) refresh(name or false) end
 
-    local autoPath = self.ConfigFolder .. "/autoload.txt"
+    local autoPath = self.GameFolder .. "/autoload.txt"
     local function autoloadName()
         return canUseFiles() and isfile(autoPath) and readfile(autoPath) or nil
     end
@@ -8613,7 +9542,7 @@ function Window:SettingsTab(opts)
             local name = selected()
             if not name then return on and noneSelected(autoToggle) end
             if not canUseFiles() then return end
-            ensureFolder(self.ConfigFolder)
+            ensureFolder(self.GameFolder)
             if on then
                 writefile(autoPath, name)
             elseif delfile and isfile(autoPath) and readfile(autoPath) == name then
@@ -8624,7 +9553,7 @@ function Window:SettingsTab(opts)
     accountToggle = cfg:Toggle({
         Name = "Autoload on this account",
         HideFromList = true,
-        Description = "Loads the selected config only when " .. LocalPlayer.Name .. " runs the script. Beats the plain autoload.",
+        Description = "Loads the selected config only when this Roblox account runs the script. Beats the plain autoload.",
         Callback = function(on)
             local name = selected()
             if not name then return on and noneSelected(accountToggle) end
@@ -8783,7 +9712,7 @@ function Window:SettingsTab(opts)
     -- Auto-save. Only writes over a config loaded or saved this session, so
     -- switching it on can't overwrite a saved config with fresh defaults.
     cfg:Divider("Auto-save")
-    local autoSavePath = self.ConfigFolder .. "/autosave.txt"
+    local autoSavePath = self.GameFolder .. "/autosave.txt"
     local saveStat = cfg:Stat({ Name = "Auto-save", Value = "Off", Icon = "clock" })
     local lastSnapshot, warnedOverwrite
     local function snapshot() return HttpService:JSONEncode(serializeFlags()) end
@@ -8833,7 +9762,7 @@ function Window:SettingsTab(opts)
             warnedOverwrite = false
             saveStat:Set(on and "Waiting for changes" or "Off")
             if not canUseFiles() then return end
-            ensureFolder(self.ConfigFolder)
+            ensureFolder(self.GameFolder)
             if on then
                 writefile(autoSavePath, "1")
             elseif delfile and isfile(autoSavePath) then
@@ -9220,6 +10149,7 @@ end
 function Window:Unload()
     if self._unloaded then return end
     self._unloaded = true
+    usageStop()
     -- Auto-save gets the real state, before everything is switched off.
     if self._autoSaveFinal then pcall(self._autoSaveFinal) end
     for _, el in pairs(Prism.Flags) do
@@ -9304,32 +10234,106 @@ end
 -- ============================================================================
 --  ACTIVE MODULES LIST
 -- ============================================================================
---  Vape-style list in the top-right corner of every toggle that's on,
---  longest name first, each line tinted with the accent gradient. Toggles
---  made with HideFromList = true (all of Prism's own settings) are skipped.
+--  A Vape-style list of every toggle that's on, each line tinted with the
+--  accent gradient. Drag it anywhere while the menu is open; it snaps to the
+--  nearest corner and lines its text up with that side (right-aligned on the
+--  right, growing upward at the bottom). Toggles made with HideFromList =
+--  true (all of Prism's own settings) are skipped.
+--
 --  Window:SetModuleList(true | false)
+--  Window:SetModuleListOptions{
+--      Sort       = "Length" | "Name",  -- longest first, or A-Z
+--      ShowKeys   = false,              -- bound key after each name
+--      Background = true,               -- dark backing behind each line
+--      AccentBar  = true,               -- accent bar on the outer edge
+--      TextSize   = 13,                 -- 10-18
+--  }
 -- ============================================================================
+local MODULE_DEFAULTS = { Sort = "Length", ShowKeys = false, Background = true, AccentBar = true, TextSize = 13 }
+
 function Window:SetModuleList(on)
     self._modulesOn = on
+    self._modOpts = self._modOpts or table.clone(MODULE_DEFAULTS)
     if on and not self._moduleList then
-        local inset = game:GetService("GuiService"):GetGuiInset().Y
-        self._moduleList = new("Frame", {
-            AnchorPoint = Vector2.new(1, 0),
-            Position = UDim2.new(1, -12, 0, inset + 10),
-            Size = UDim2.fromOffset(320, 0),
-            AutomaticSize = Enum.AutomaticSize.Y,
+        local holder = new("Frame", {
+            Size = UDim2.fromOffset(0, 0),
+            AutomaticSize = Enum.AutomaticSize.XY,
             BackgroundTransparency = 1,
             Parent = self.Gui,
-        }, {
-            new("UIListLayout", {
-                HorizontalAlignment = Enum.HorizontalAlignment.Right,
-                Padding = UDim.new(0, 1),
-                SortOrder = Enum.SortOrder.LayoutOrder,
-            }),
         })
+        local layout = new("UIListLayout", {
+            HorizontalAlignment = Enum.HorizontalAlignment.Right,
+            Padding = UDim.new(0, 1),
+            SortOrder = Enum.SortOrder.LayoutOrder,
+            Parent = holder,
+        })
+        -- Shown in edit mode while nothing is on, so there's something to grab.
+        local placeholder = new("TextLabel", {
+            Size = UDim2.fromOffset(0, 22),
+            AutomaticSize = Enum.AutomaticSize.X,
+            BackgroundColor3 = Theme.Surface,
+            BackgroundTransparency = 0.15,
+            BorderSizePixel = 0,
+            FontFace = Fonts.Medium,
+            Text = "Active modules",
+            TextColor3 = Theme.Muted,
+            TextSize = 12,
+            LayoutOrder = 0,
+            Visible = false,
+            Parent = holder,
+        }, { padding(0, 0, 10, 10) })
+        self._moduleList = holder
+        self._moduleParts = { Layout = layout, Placeholder = placeholder }
         self._moduleRows = {}
+        self._moduleCorner = { 1, 0 }
+        self:_overlay("Modules", holder, { 1, 0, -OVERLAY_MARGIN, topBarHeight() + 10 }, function(ax, ay)
+            self._moduleCorner = { ax, ay }
+            layout.HorizontalAlignment = ax == 1 and Enum.HorizontalAlignment.Right or Enum.HorizontalAlignment.Left
+            self:_restyleModules()
+        end)
     end
     if self._moduleList then self._moduleList.Visible = on end
+    self:_refreshModules()
+    self:_updateOverlayEdit()
+end
+
+function Window:SetModuleListOptions(opts)
+    self._modOpts = self._modOpts or table.clone(MODULE_DEFAULTS)
+    for k, v in pairs(opts or {}) do
+        if MODULE_DEFAULTS[k] ~= nil then self._modOpts[k] = v end
+    end
+    self._modOpts.TextSize = math.clamp(tonumber(self._modOpts.TextSize) or 13, 10, 18)
+    self:_restyleModules()
+end
+
+-- Applies the style options and the corner's alignment to one line.
+local function styleModuleRow(self, r)
+    local o = self._modOpts
+    local right = self._moduleCorner[1] == 1
+    local size = o.TextSize
+    r.Row.Size = UDim2.fromOffset(0, size + 9)
+    r.Row.BackgroundTransparency = o.Background and 0.15 or 1
+    r.Label.TextSize = size
+    r.Label.Size = UDim2.fromOffset(0, size + 9)
+    r.Key.TextSize = math.max(9, size - 2)
+    r.Key.Size = UDim2.fromOffset(0, size + 9)
+    r.Bar.Size = UDim2.fromOffset(2, size + 9)
+    r.Bar.Visible = o.AccentBar
+    -- The bar sits on the outer edge, the key on the inner side of the name.
+    r.Bar.LayoutOrder = right and 3 or 0
+    r.Label.LayoutOrder = right and 2 or 1
+    r.Key.LayoutOrder = right and 1 or 2
+    local pad = r.Row:FindFirstChildOfClass("UIPadding")
+    pad.PaddingLeft = UDim.new(0, right and 8 or 0)
+    pad.PaddingRight = UDim.new(0, right and 0 or 8)
+end
+
+function Window:_restyleModules()
+    if not self._moduleList then return end
+    for _, r in pairs(self._moduleRows) do styleModuleRow(self, r) end
+    local ph = self._moduleParts.Placeholder
+    ph.TextSize = self._modOpts.TextSize - 1
+    ph.Size = UDim2.fromOffset(0, self._modOpts.TextSize + 9)
     self:_refreshModules()
 end
 
@@ -9337,59 +10341,100 @@ function Window:_refreshModules()
     local list = self._moduleList
     if not list then return end
     local rows = self._moduleRows
+    local o = self._modOpts
 
+    local shown = {}
     for _, t in ipairs(self._bindables) do
-        local show = t.Value and not t.HideFromList and t.Name ~= nil
-        local row = rows[t]
-        if show and not row then
-            row = new("Frame", {
-                Size = UDim2.fromOffset(0, 20),
-                AutomaticSize = Enum.AutomaticSize.X,
-                BackgroundColor3 = Theme.Surface,
-                BackgroundTransparency = 0.15,
-                BorderSizePixel = 0,
-                ClipsDescendants = true,
-                LayoutOrder = -#t.Name,
-                Parent = list,
-            }, {
-                new("UIListLayout", {
-                    FillDirection = Enum.FillDirection.Horizontal,
-                    VerticalAlignment = Enum.VerticalAlignment.Center,
-                    Padding = UDim.new(0, 7),
-                    SortOrder = Enum.SortOrder.LayoutOrder,
-                }),
-                padding(0, 0, 8, 0),
-            })
-            local label = new("TextLabel", {
-                Size = UDim2.fromOffset(0, 20),
-                AutomaticSize = Enum.AutomaticSize.X,
-                BackgroundTransparency = 1,
-                FontFace = Fonts.SemiBold,
-                Text = t.Name,
-                TextColor3 = WHITE,
-                TextSize = 12,
-                TextTransparency = 1,
-                LayoutOrder = 1,
-                Parent = row,
-            })
-            accentGradient(label)
-            local bar = new("Frame", {
-                Size = UDim2.fromOffset(2, 20),
-                BackgroundColor3 = WHITE,
-                BorderSizePixel = 0,
-                LayoutOrder = 2,
-                Parent = row,
-            })
-            accentGradient(bar, 90)
-            rows[t] = row
-            tween(label, 0.25, { TextTransparency = 0 })
-        elseif not show and row then
+        local show = self._modulesOn and t.Value and not t.HideFromList and t.Name ~= nil
+        local r = rows[t]
+        if show then
+            table.insert(shown, t)
+            if not r then
+                local row = new("Frame", {
+                    Size = UDim2.fromOffset(0, 22),
+                    AutomaticSize = Enum.AutomaticSize.X,
+                    BackgroundColor3 = Theme.Surface,
+                    BackgroundTransparency = 0.15,
+                    BorderSizePixel = 0,
+                    ClipsDescendants = true,
+                    Parent = list,
+                }, {
+                    new("UIListLayout", {
+                        FillDirection = Enum.FillDirection.Horizontal,
+                        VerticalAlignment = Enum.VerticalAlignment.Center,
+                        Padding = UDim.new(0, 6),
+                        SortOrder = Enum.SortOrder.LayoutOrder,
+                    }),
+                    padding(0, 0, 8, 0),
+                })
+                local label = new("TextLabel", {
+                    AutomaticSize = Enum.AutomaticSize.X,
+                    BackgroundTransparency = 1,
+                    FontFace = Fonts.SemiBold,
+                    Text = t.Name,
+                    TextColor3 = WHITE,
+                    TextTransparency = 1,
+                    Parent = row,
+                })
+                accentGradient(label)
+                local key = new("TextLabel", {
+                    AutomaticSize = Enum.AutomaticSize.X,
+                    BackgroundTransparency = 1,
+                    FontFace = Fonts.Medium,
+                    Text = "",
+                    TextColor3 = Theme.Muted,
+                    TextTransparency = 1,
+                    Parent = row,
+                })
+                local bar = new("Frame", {
+                    BackgroundColor3 = WHITE,
+                    BorderSizePixel = 0,
+                    Parent = row,
+                })
+                accentGradient(bar, 90)
+                r = { Row = row, Label = label, Key = key, Bar = bar }
+                rows[t] = r
+                styleModuleRow(self, r)
+                tween(label, 0.25, { TextTransparency = 0 })
+                tween(key, 0.25, { TextTransparency = 0.1 })
+            end
+            local keyText = ""
+            if o.ShowKeys then
+                if t.Mode == "Always" then
+                    keyText = "always"
+                elseif t.Key then
+                    keyText = bindLabel(t.Key, t.Mods, true)
+                end
+            end
+            r.Key.Text = keyText
+            r.Key.Visible = keyText ~= ""
+        elseif r then
             rows[t] = nil
-            local label = row:FindFirstChildOfClass("TextLabel")
-            if label then tween(label, 0.2, { TextTransparency = 1 }) end
-            tween(row, 0.2, { BackgroundTransparency = 1 }).Completed:Connect(function() row:Destroy() end)
+            tween(r.Label, 0.2, { TextTransparency = 1 })
+            tween(r.Key, 0.2, { TextTransparency = 1 })
+            tween(r.Row, 0.2, { BackgroundTransparency = 1 }).Completed:Connect(function() r.Row:Destroy() end)
         end
     end
+
+    -- Order: longest (or A-Z) first, read from the corner it's anchored to.
+    if o.Sort == "Name" then
+        table.sort(shown, function(a, b) return string.lower(a.Name) < string.lower(b.Name) end)
+    else
+        table.sort(shown, function(a, b)
+            if #a.Name ~= #b.Name then return #a.Name > #b.Name end
+            return a.Name < b.Name
+        end)
+    end
+    local bottom = self._moduleCorner[2] == 1
+    for i, t in ipairs(shown) do
+        rows[t].Row.LayoutOrder = bottom and (#shown - i + 1) or i
+    end
+
+    local editing = self.Visible
+    self._moduleParts.Placeholder.Visible = editing and #shown == 0
+    list.Visible = self._modulesOn and (#shown > 0 or editing)
+    local ov = self._overlays and self._overlays.Modules
+    if ov then self:_overlayEditState(ov, editing and list.Visible) end
 end
 
 -- ============================================================================
@@ -9627,12 +10672,13 @@ function Window:ESPPreview(opts)
         Size = UDim2.fromOffset(160, 14),
         BackgroundTransparency = 1,
         FontFace = Fonts.SemiBold,
-        Text = LocalPlayer.DisplayName,
+        Text = "",
         TextColor3 = WHITE,
         TextSize = 11,
         TextStrokeTransparency = 0.5,
         Parent = overlay,
     })
+    self:_privacyTarget("Tag", nameLabel)
     local distLabel = new("TextLabel", {
         AnchorPoint = Vector2.new(0.5, 0),
         Size = UDim2.fromOffset(160, 12),
@@ -10008,6 +11054,111 @@ end
 -- ============================================================================
 --  HOME
 -- ============================================================================
+--  PROFILE PRIVACY
+-- ============================================================================
+--  What the profile card (bottom of the sidebar) and the Home dashboard show
+--  about the player. Hiding the name shows the hub's title instead; hiding
+--  the icon shows the hub logo in place of the avatar. Either, both or
+--  neither. A nickname replaces the display name when the name is shown.
+--
+--  Saved in <RootFolder>/interface.json, so it holds across every game and
+--  applies before anything is drawn (no flash of the real name). Not part of
+--  configs or config codes: a shared config never changes someone's privacy.
+--
+--  Prism:SetPrivacy{ HideName = bool, HideIcon = bool, Nickname = "text" }
+--  Prism:GetPrivacy() -> { HideName, HideIcon, Nickname }
+-- ============================================================================
+local PRIVACY_DEFAULTS = { HideName = false, HideIcon = false, Nickname = "" }
+
+local function privacyState(win)
+    if not Prism._privacy then
+        local p = table.clone(PRIVACY_DEFAULTS)
+        local w = win or (Prism._windows and Prism._windows[1])
+        local saved = w and w:_loadInterface()
+        if saved and type(saved.Profile) == "table" then
+            p.HideName = saved.Profile.HideName == true
+            p.HideIcon = saved.Profile.HideIcon == true
+            p.Nickname = type(saved.Profile.Nickname) == "string" and saved.Profile.Nickname or ""
+        end
+        Prism._privacy = p
+    end
+    return Prism._privacy
+end
+
+function Prism:GetPrivacy()
+    return table.clone(privacyState())
+end
+
+function Prism:SetPrivacy(opts)
+    local p = privacyState()
+    opts = opts or {}
+    if opts.HideName ~= nil then p.HideName = opts.HideName and true or false end
+    if opts.HideIcon ~= nil then p.HideIcon = opts.HideIcon and true or false end
+    if opts.Nickname ~= nil then p.Nickname = string.sub(tostring(opts.Nickname), 1, 32) end
+    for _, w in ipairs(Prism._windows or {}) do
+        if not w._unloaded then w:_applyPrivacy() end
+    end
+    local w = Prism._windows and Prism._windows[1]
+    if w then w:_saveInterface() end
+end
+
+-- The name to show: hub title, nickname, or the display name.
+function Window:_shownName()
+    local p = privacyState(self)
+    if p.HideName then return self.Title end
+    local nick = string.gsub(p.Nickname or "", "^%s*(.-)%s*$", "%1")
+    if nick ~= "" then return nick end
+    return LocalPlayer.DisplayName
+end
+
+-- Registers something that shows player info, so privacy changes reach it.
+--   "Name"    TextLabel: the shown name
+--   "Handle"  TextLabel: "@username", or a note when the name is hidden
+--   "Tag"     TextLabel: the name on an ESP preview ("Player" when hidden)
+--   "UserId"  Stat: the user id, "Hidden" when the name is hidden
+--   "Avatar"  ImageLabel: the headshot; the hub logo shows in its place when hidden
+function Window:_privacyTarget(kind, inst)
+    self._privacyTargets = self._privacyTargets or {}
+    local t = { Kind = kind, Inst = inst }
+    if kind == "Avatar" then
+        local size = inst.Size.X.Offset
+        local holder = new("Frame", {
+            Name = "PrivacyLogo",
+            Size = UDim2.fromScale(1, 1),
+            BackgroundTransparency = 1,
+            Visible = false,
+            Parent = inst,
+        })
+        local logoSize = math.floor(size * 0.72)
+        buildLogo(holder, { Scale = logoSize / LOGO_SIZE, Small = logoSize < 64 }).Holder.Position = UDim2.fromScale(0.5, 0.5)
+        t.Logo = holder
+    end
+    table.insert(self._privacyTargets, t)
+    self:_applyPrivacy(t)
+    return t
+end
+
+function Window:_applyPrivacy(only)
+    local p = privacyState(self)
+    local name = self:_shownName()
+    for _, t in ipairs(only and { only } or (self._privacyTargets or {})) do
+        local inst = t.Inst
+        if t.Kind == "Name" then
+            inst.Text = name
+        elseif t.Kind == "Handle" then
+            inst.Text = p.HideName and "Name hidden" or ("@" .. LocalPlayer.Name)
+        elseif t.Kind == "Tag" then
+            inst.Text = p.HideName and "Player" or LocalPlayer.DisplayName
+        elseif t.Kind == "UserId" then
+            inst:Set(p.HideName and "Hidden" or tostring(LocalPlayer.UserId))
+        elseif t.Kind == "Avatar" then
+            inst.ImageTransparency = p.HideIcon and 1 or 0
+            t.Logo.Visible = p.HideIcon
+        end
+    end
+end
+
+-- ============================================================================
 --  A dashboard that opens when the profile card (avatar, name, badge) at
 --  the bottom of the sidebar is clicked. It has no sidebar entry of its own.
 --  Built the first time it opens, from CreateWindow{ Home = { ... } }:
@@ -10061,6 +11212,7 @@ function Window:_buildHome()
         local ok, img = pcall(Players.GetUserThumbnailAsync, Players, LocalPlayer.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size150x150)
         if ok then avatar.Image = img end
     end)
+    self:_privacyTarget("Avatar", avatar)
     new("TextLabel", {
         Position = UDim2.fromOffset(86, 16),
         Size = UDim2.new(1, -100, 0, 13),
@@ -10072,29 +11224,29 @@ function Window:_buildHome()
         TextXAlignment = Enum.TextXAlignment.Left,
         Parent = hero,
     })
-    new("TextLabel", {
+    self:_privacyTarget("Name", new("TextLabel", {
         Position = UDim2.fromOffset(86, 29),
         Size = UDim2.new(1, -100, 0, 18),
         BackgroundTransparency = 1,
         FontFace = Fonts.Bold,
-        Text = LocalPlayer.DisplayName,
+        Text = "",
         TextColor3 = Theme.Text,
         TextSize = 15,
         TextTruncate = Enum.TextTruncate.AtEnd,
         TextXAlignment = Enum.TextXAlignment.Left,
         Parent = hero,
-    })
-    new("TextLabel", {
+    }))
+    self:_privacyTarget("Handle", new("TextLabel", {
         Position = UDim2.fromOffset(86, 47),
         Size = UDim2.new(1, -100, 0, 14),
         BackgroundTransparency = 1,
         FontFace = Fonts.Regular,
-        Text = "@" .. LocalPlayer.Name,
+        Text = "",
         TextColor3 = Theme.Muted,
         TextSize = 11,
         TextXAlignment = Enum.TextXAlignment.Left,
         Parent = hero,
-    })
+    }))
     local tagRow = new("Frame", {
         Position = UDim2.fromOffset(86, 64),
         Size = UDim2.new(1, -100, 0, 16),
@@ -10154,16 +11306,90 @@ function Window:_buildHome()
         Parent = hero,
     })
 
-    -- Account ---------------------------------------------------------------
-    local account = home:Section({ Name = "Account", Icon = "user", Side = "Left" })
-    account:Stat({ Name = "User id", Value = tostring(LocalPlayer.UserId), Icon = "hash" })
-    account:Stat({ Name = "Account age", Value = LocalPlayer.AccountAge .. " days", Icon = "clock" })
-    account:Stat({ Name = "Membership", Value = LocalPlayer.MembershipType == Enum.MembershipType.Premium and "Roblox Premium" or "Standard", Icon = "star" })
-    if self.User then
-        account:Stat({ Name = "Access", Value = self.User.Expiry or "-", Icon = "key" })
+    -- Left column: key status, account, session ------------------------------
+
+    -- Key status: from Prism:KeySystem / Prism:SetKeyInfo, or the window's
+    -- User = { Tag, Expiry }. Left out when there's neither.
+    local keyInfo = Prism.KeyInfo
+    if keyInfo or self.User then
+        local keySec = home:Section({ Name = "Key status", Icon = "key", Side = "Left" })
+        local statusStat = keySec:Stat({ Name = "Status", Icon = "shield-check" })
+        local planStat = keySec:Stat({ Name = "Plan", Icon = "star" })
+        local expiresStat = keySec:Stat({ Name = "Expires", Icon = "calendar" })
+        local leftStat = keySec:Stat({ Name = "Time left", Icon = "hourglass" })
+        local keyStat = keySec:Stat({ Name = "Key", Icon = "key" })
+        local runsStat = keySec:Stat({ Name = "Times used", Icon = "repeat" })
+
+        local function refreshKey()
+            local info = Prism.KeyInfo or {}
+            local user = self.User or {}
+            planStat:Set(info.Type or user.Tag or "Standard")
+            keyStat.Frame.Visible = info.Key ~= nil
+            keyStat:Set(info.Key and maskKey(info.Key) or "-")
+            runsStat.Frame.Visible = info.Executions ~= nil
+            runsStat:Set(tostring(info.Executions or ""))
+            local expires = tonumber(info.Expires)
+            if expires then
+                local left = expires - os.time()
+                expiresStat:Set(os.date("%d %b %Y, %H:%M", expires))
+                leftStat.Frame.Visible = true
+                if left <= 0 then
+                    statusStat:Set("Expired")
+                    statusStat:SetColor(Theme.Error)
+                    leftStat:Set("0s")
+                    leftStat:SetColor(Theme.Error)
+                else
+                    local soon = left < 86400
+                    statusStat:Set(soon and "Expires soon" or "Active")
+                    statusStat:SetColor(soon and Theme.Warning or Theme.Success)
+                    leftStat:Set(formatDuration(left))
+                    leftStat:SetColor(soon and Theme.Warning or Theme.Text)
+                end
+            else
+                -- No end date: lifetime, or whatever the script's User.Expiry says.
+                expiresStat:Set(user.Expiry or "Never")
+                statusStat:Set("Active")
+                statusStat:SetColor(Theme.Success)
+                leftStat.Frame.Visible = false
+            end
+        end
+        refreshKey()
+        self._refreshKeyStatus = refreshKey
+
+        local keyButtons = {}
+        if keyInfo and keyInfo.Key then
+            table.insert(keyButtons, {
+                Name = "Copy key",
+                Icon = "copy",
+                Callback = function()
+                    local info = Prism.KeyInfo
+                    if setclipboard and info and info.Key then
+                        setclipboard(info.Key)
+                        Prism:Notify({ Title = "Key copied", Content = "Keep it private.", Type = "Success" })
+                    end
+                end,
+            })
+        end
+        if keyInfo and keyInfo.Link then
+            table.insert(keyButtons, {
+                Name = "Get new key",
+                Icon = "external-link",
+                Callback = function()
+                    if setclipboard then
+                        setclipboard(Prism.KeyInfo.Link)
+                        Prism:Notify({ Title = "Link copied", Content = "Paste it in your browser.", Type = "Success" })
+                    end
+                end,
+            })
+        end
+        if #keyButtons > 0 then keySec:ButtonRow(keyButtons) end
     end
 
-    -- Session ---------------------------------------------------------------
+    local account = home:Section({ Name = "Account", Icon = "user", Side = "Left" })
+    self:_privacyTarget("UserId", account:Stat({ Name = "User id", Value = "", Icon = "hash" }))
+    account:Stat({ Name = "Account age", Value = LocalPlayer.AccountAge .. " days", Icon = "clock" })
+    account:Stat({ Name = "Membership", Value = LocalPlayer.MembershipType == Enum.MembershipType.Premium and "Roblox Premium" or "Standard", Icon = "star" })
+
     local session = home:Section({ Name = "Session", Icon = "activity", Side = "Left" })
     local executor = "Unknown"
     pcall(function() executor = identifyexecutor and (identifyexecutor()) or executor end)
@@ -10177,30 +11403,8 @@ function Window:_buildHome()
     end)
     local timeStat = session:Stat({ Name = "Time in session", Icon = "timer" })
     local configStat = session:Stat({ Name = "Saved configs", Icon = "save" })
-    local started = self._started or os.clock()
-    task.spawn(function()
-        while self.Gui.Parent do
-            local t = math.floor(os.clock() - started)
-            timeStat:Set(string.format("%02d:%02d:%02d", t // 3600, t // 60 % 60, t % 60))
-            configStat:Set(tostring(#self:ListConfigs()))
-            task.wait(1)
-        end
-    end)
 
-    -- Changelog -------------------------------------------------------------
-    local changelog = home:Section({ Name = "What's new", Icon = "gem", Side = "Right" })
-    local entries = cfg.Changelog or { { Version = Prism.Version, Notes = { "You're on the latest version." } } }
-    for i, entry in ipairs(entries) do
-        if i > 1 then changelog:Divider() end
-        local lines = {}
-        for _, note in ipairs(entry.Notes or {}) do table.insert(lines, "•  " .. note) end
-        changelog:Paragraph({
-            Title = "v" .. tostring(entry.Version) .. (entry.Date and ('  <font transparency="0.5">' .. entry.Date .. "</font>") or ""),
-            Content = table.concat(lines, "\n"),
-        })
-    end
-
-    -- Quick actions ---------------------------------------------------------
+    -- Right column: quick actions, usage, what's new, credits ----------------
     local quick = home:Section({ Name = "Quick actions", Icon = "rocket", Side = "Right" })
     local row = {}
     if cfg.Discord then
@@ -10226,6 +11430,107 @@ function Window:_buildHome()
     })
     quick:ButtonRow(row)
     quick:Button({ Name = "Search everything", Icon = "search", Description = "Ctrl+K", Callback = function() self:OpenSearch() end })
+
+    -- Usage stats (this game, this device).
+    local usage = home:Section({ Name = "Your usage", Icon = "bar-chart-3", Side = "Right" })
+    local sessionsStat = usage:Stat({ Name = "Sessions", Icon = "play" })
+    local totalStat = usage:Stat({ Name = "Total time", Icon = "clock" })
+    local longestStat = usage:Stat({ Name = "Longest session", Icon = "trophy" })
+    local firstStat = usage:Stat({ Name = "Using since", Icon = "calendar" })
+    local onStat = usage:Stat({ Name = "Features on now", Icon = "toggle-right" })
+    local topDivider = usage:Divider("Most used")
+    local topStats = {}
+    for i = 1, 3 do topStats[i] = usage:Stat({ Name = "", Icon = i == 1 and "flame" or "star" }) end
+    local noneYet = usage:Label('<font transparency="0.4">Switch some features on and your favourites show up here.</font>')
+
+    local function refreshUsage()
+        local u = Prism:GetUsage()
+        if not u then
+            sessionsStat:Set("-")
+            return
+        end
+        sessionsStat:Set(tostring(u.Sessions or 1))
+        totalStat:Set(formatDuration(u.TotalSeconds or 0))
+        longestStat:Set(formatDuration(math.max(u.LongestSession or 0, u.SessionSeconds or 0)))
+        firstStat:Set(os.date("%d %b %Y", u.FirstUsed or os.time()))
+        local on = 0
+        for _, t in ipairs(self._bindables) do
+            if t.Value and not t.HideFromList and t.Name then on += 1 end
+        end
+        onStat:Set(tostring(on))
+        local list = {}
+        for name, n in pairs(u.Features or {}) do table.insert(list, { name, tonumber(n) or 0 }) end
+        table.sort(list, function(a, b)
+            if a[2] ~= b[2] then return a[2] > b[2] end
+            return a[1] < b[1]
+        end)
+        for i, stat in ipairs(topStats) do
+            local item = list[i]
+            stat.Frame.Visible = item ~= nil
+            if item then
+                stat:SetName(item[1])
+                stat:Set(item[2] .. (item[2] == 1 and " time" or " times"))
+            end
+        end
+        topDivider.Frame.Visible = #list > 0
+        noneYet.Frame.Visible = #list == 0
+    end
+    refreshUsage()
+
+    -- What's new.
+    local changelog = home:Section({ Name = "What's new", Icon = "gem", Side = "Right" })
+    local entries = cfg.Changelog or { { Version = Prism.Version, Notes = { "You're on the latest version." } } }
+    for i, entry in ipairs(entries) do
+        if i > 1 then changelog:Divider() end
+        local lines = {}
+        for _, note in ipairs(entry.Notes or {}) do table.insert(lines, "•  " .. note) end
+        changelog:Paragraph({
+            Title = "v" .. tostring(entry.Version) .. (entry.Date and ('  <font transparency="0.5">' .. entry.Date .. "</font>") or ""),
+            Content = table.concat(lines, "\n"),
+        })
+    end
+
+    -- Credits: Home = { Credits = { { Name, Role, Icon, Link }, ... } }.
+    -- Entries with a Link are buttons that copy it.
+    local credits = home:Section({ Name = "Credits", Icon = "heart", Side = "Right" })
+    for _, c in ipairs(cfg.Credits or {}) do
+        if type(c) == "table" and c.Name then
+            if c.Link then
+                credits:Button({
+                    Name = c.Name .. (c.Role and ("  ·  " .. c.Role) or ""),
+                    Icon = c.Icon or "user",
+                    Description = "Copy link",
+                    Callback = function()
+                        if setclipboard then
+                            setclipboard(c.Link)
+                            Prism:Notify({ Title = "Link copied", Content = c.Name, Type = "Success" })
+                        end
+                    end,
+                })
+            else
+                credits:Stat({ Name = c.Name, Value = c.Role or "", Icon = c.Icon or "user" })
+            end
+        end
+    end
+    credits:Label('<font transparency="0.45">Interface: Prism v' .. Prism.Version .. "</font>")
+
+    -- Live values, once a second while the window exists.
+    local started = self._started or os.clock()
+    task.spawn(function()
+        local tick = 0
+        while self.Gui.Parent do
+            local t = math.floor(os.clock() - started)
+            timeStat:Set(string.format("%02d:%02d:%02d", t // 3600, t // 60 % 60, t % 60))
+            if self._refreshKeyStatus then self._refreshKeyStatus() end
+            -- The heavier ones every few seconds.
+            if tick % 5 == 0 then
+                configStat:Set(tostring(#self:ListConfigs()))
+                refreshUsage()
+            end
+            tick += 1
+            task.wait(1)
+        end
+    end)
 end
 
 -- ============================================================================
@@ -10398,7 +11703,8 @@ local function reader(body)
         end
         if tag == "b" then -- toggle keybind: key name (or empty) + mode
             local name = r.string()
-            local mode = r.char() == "H" and "Hold" or "Toggle"
+            local c = r.char()
+            local mode = c == "H" and "Hold" or c == "A" and "Always" or "Toggle"
             return { Key = name ~= "" and name or nil, Mode = mode } -- Key is bind text
         end
         error("unknown value type")
@@ -10415,7 +11721,7 @@ local function codeFlags(includeInterface)
 end
 
 local function keyCode(key, mode, mods)
-    return "b" .. codeString(bindText(key, mods)) .. (mode == "Hold" and "H" or "T")
+    return "b" .. codeString(bindText(key, mods)) .. (mode == "Hold" and "H" or mode == "Always" and "A" or "T")
 end
 
 -- Keybind elements store their bind as text so modifiers come along.
@@ -10641,6 +11947,20 @@ function Window:ResetConfig()
     return function() applyFlags(before) end
 end
 
+-- Settings changed in bulk (config codes, reset) aren't the user switching
+-- features on, so they don't count toward usage stats.
+for _, method in ipairs({ "ApplyConfigCode", "ResetConfig", "LoadConfig", "ImportConfig" }) do
+    local original = Window[method]
+    Window[method] = function(...)
+        local was = Prism._bulkSet
+        Prism._bulkSet = true
+        local out = table.pack(pcall(original, ...))
+        Prism._bulkSet = was
+        if not out[1] then error(out[2], 0) end
+        return table.unpack(out, 2, out.n)
+    end
+end
+
 -- ============================================================================
 --  KEY SYSTEM
 -- ============================================================================
@@ -10701,6 +12021,16 @@ local LUARMOR_MESSAGES = {
     UNKNOWN_ERROR = "Luarmor had a problem. Try again in a minute.",
 }
 
+--  Prism:SetKeyInfo{ Key, Expires, Type, Link, Executions }: what Home's Key
+--  status shows. Prism:KeySystem fills it in; scripts that check keys their
+--  own way can call it. Expires is a unix time; leave it out for lifetime.
+function Prism:SetKeyInfo(info)
+    Prism.KeyInfo = type(info) == "table" and info or nil
+    for _, w in ipairs(Prism._windows or {}) do
+        if w._refreshKeyStatus then pcall(w._refreshKeyStatus) end
+    end
+end
+
 -- Validate function backed by the Luarmor SDK. Loads the SDK on first use.
 local function luarmorValidator(cfg)
     local api
@@ -10720,15 +12050,24 @@ local function luarmorValidator(cfg)
         if status.code == "KEY_VALID" then
             getgenv().script_key = key
             Prism.Luarmor = { Api = api, Status = status, Key = key }
-            local expire = type(status.data) == "table" and tonumber(status.data.auth_expire)
+            local data = type(status.data) == "table" and status.data or {}
+            local expire = tonumber(data.auth_expire)
             local left = expire and expire - os.time()
-            if left and left > 0 and left < 60 * 60 * 24 * 365 * 5 then
+            -- Luarmor reports lifetime keys with a far-off or missing expiry.
+            local lifetime = not left or left <= 0 or left >= 60 * 60 * 24 * 365 * 5
+            local info = {
+                Expires = not lifetime and expire or nil,
+                Executions = tonumber(data.total_executions),
+                Type = lifetime and "Lifetime" or nil,
+                Note = type(data.note) == "string" and data.note ~= "" and data.note or nil,
+            }
+            if not lifetime then
                 local hours = math.floor(left / 3600)
                 return true, hours >= 48 and ((hours // 24) .. " days left on your key")
                     or (hours > 0 and (hours .. " hours left on your key"))
-                    or "Less than an hour left on your key"
+                    or "Less than an hour left on your key", info
             end
-            return true
+            return true, nil, info
         end
         return false, LUARMOR_MESSAGES[status.code] or status.message or "That key isn't valid."
     end
@@ -10739,9 +12078,21 @@ function Prism:KeySystem(opts)
     if type(opts.Luarmor) == "table" and opts.Luarmor.ScriptId then
         validate = luarmorValidator(opts.Luarmor)
     end
-    local folder = opts.Folder or "BishopHub"
+    local folder = opts.Folder or DEFAULT_ROOT
     local keyFile = folder .. "/key.txt"
     local canSave = opts.SaveKey ~= false and writefile and readfile and isfile and isfolder and makefolder
+    -- A key saved under the old folder name carries over.
+    if canSave and not opts.Folder and not isfile(keyFile) then
+        pcall(function()
+            for _, old in ipairs(LEGACY_ROOTS) do
+                if isfile(old .. "/key.txt") then
+                    ensureFolder(folder)
+                    moveFile(old .. "/key.txt", keyFile)
+                    break
+                end
+            end
+        end)
+    end
 
     local gui = new("ScreenGui", {
         Name = "PrismKey",
@@ -11015,9 +12366,16 @@ function Prism:KeySystem(opts)
         continueLabel.Text = "Checking..."
         status.Text = silent and "Checking saved key..." or "Checking key..."
         status.TextColor3 = Theme.SubText
-        local ok, valid, message = pcall(validate, key)
+        local ok, valid, message, info = pcall(validate, key)
         busy = false
         if ok and valid then
+            -- Shown under Key status on Home. Validate may return a third
+            -- value: { Expires = unix time, Type = "Weekly", Executions = n }.
+            local keyInfo = type(info) == "table" and table.clone(info) or {}
+            keyInfo.Key = key
+            keyInfo.Link = keyInfo.Link or opts.KeyLink
+            keyInfo.Source = type(opts.Luarmor) == "table" and opts.Luarmor.ScriptId and "Luarmor" or "Custom"
+            Prism:SetKeyInfo(keyInfo)
             continueLabel.Text = "Key valid"
             status.Text = message or "Welcome back."
             status.TextColor3 = Theme.Success
@@ -11421,7 +12779,7 @@ local LOG_EVERY = {
 -- rest are momentary.
 local NOT_REPLAYED = {
     Set = true, SetKey = true, SetOpen = true, SetLoading = true, SetLayout = true, SetValues = true,
-    SetValue = true,
+    SetValue = true, SetMode = true,
 }
 
 local function unwrap(v)
@@ -11600,7 +12958,11 @@ local function restore(node)
         if s.Value ~= nil and real.Set then
             if node.Method == "Keybind" then real:Set(s.Value, true, s.Mods) else real:Set(s.Value, true) end
         end
-        if node.Method == "Toggle" and real.SetKey and s.Key ~= nil then real:SetKey(s.Key, s.Mode, s.Mods) end
+        if node.Method == "Toggle" and real.SetKey and s.Key ~= nil then
+            real:SetKey(s.Key, s.Mode, s.Mods)
+        elseif node.Method == "Toggle" and real.SetMode and s.Mode then
+            real:SetMode(s.Mode)
+        end
         if s.Color and real.ColorPicker then real.ColorPicker:Set(s.Color, true) end
         if s.Collapsed and real.SetCollapsed then real:SetCollapsed(true, true) end
     end)
@@ -12235,8 +13597,7 @@ do
             ToggleKey = (cfg.Keybind and keyCode(cfg.Keybind)) or Enum.KeyCode.Insert,
         }
         if pending then
-            opts.ConfigFolder = pending.Folder
-            opts.PerGameConfigs = pending.PerGame
+            opts.ExactConfigFolder = pending.PerGame and (pending.Folder .. "/" .. tostring(game.GameId)) or pending.Folder
         end
         local win = Prism:CreateWindow(opts)
         Compat.window = win
