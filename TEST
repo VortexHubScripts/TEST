@@ -44,6 +44,11 @@ local Prism = {
     Tooltips     = true,
     Sounds       = false,
     SoundVolume  = 0.5,
+
+    -- Functions run after any config load (name passed in), and true while
+    -- one is being applied. Same names as CompKiller's.
+    _ConfigLoadedCallbacks = {},
+    _IsLoadingConfig       = false,
 }
 
 -- ============================================================================
@@ -1312,7 +1317,12 @@ local THEMED_PROPS = {
 }
 
 -- Old preset names, so saved configs still load something sensible.
-local THEME_ALIASES = { AMOLED = "Onyx", Midnight = "Slate", ["Rosé"] = "Crimson", Ocean = "Frost", Forest = "Bishop", Ember = "Ash" }
+local THEME_ALIASES = {
+    AMOLED = "Onyx", Midnight = "Slate", ["Rosé"] = "Crimson", Ocean = "Frost", Forest = "Bishop", Ember = "Ash",
+    -- CompKiller preset names
+    Default = "Bishop", ["Classic Blue"] = "Slate", ["Dark Blue"] = "Frost", ["Dark Green"] = "Ash",
+    ["Purple Rose"] = "Prism", Skeet = "Onyx", ["Crimson Dark"] = "Crimson",
+}
 
 local function findPreset(name)
     name = THEME_ALIASES[name] or name
@@ -3345,6 +3355,16 @@ local function element(row, title, overlayParent)
     local lock
     function e:SetName(text) title.Text = text end
     function e:GetName() return title.Text end
+    -- CompKiller-style accessors, so Prism.Flags[x]:GetValue() works for
+    -- scripts written against that library. Keys read back as their name.
+    function e:GetValue()
+        local v = self.Value
+        if typeof(v) == "EnumItem" then return v.Name end
+        return v
+    end
+    function e:SetValue(...)
+        if self.Set then return self:Set(...) end
+    end
     function e:SetVisible(visible) row.Visible = visible end
     function e:SetLocked(locked, reason)
         self.Locked = locked
@@ -7309,7 +7329,8 @@ function Window:Tab(opts)
             Parent = content,
         }, { new("UIListLayout", { Padding = UDim.new(0, GAP), SortOrder = Enum.SortOrder.LayoutOrder }) })
     end
-    if self.Columns == 2 then
+    -- Columns per tab (1 or 2) overrides the window's.
+    if (opts.Columns or self.Columns) == 2 then
         tab.Left, tab.Right = column(0, 0.5), column(0.5, 0.5)
     else
         tab.Left = column(0, 1)
@@ -8205,9 +8226,12 @@ function Window:LoadConfig(name)
     local ok, data = pcall(HttpService.JSONDecode, HttpService, readfile(path))
     if not ok then return false end
     local before = serializeFlags()
+    Prism._IsLoadingConfig = true
     applyFlags(data)
+    Prism._IsLoadingConfig = false
     self.ActiveConfig = name
     task.defer(function() self:_reportKeyConflicts() end)
+    for _, fn in ipairs(Prism._ConfigLoadedCallbacks) do task.spawn(fn, name) end
     -- Second value: how many settings actually changed.
     return true, countChanges(before, serializeFlags())
 end
@@ -8219,7 +8243,10 @@ end
 function Window:ImportConfig(text)
     local ok, data = pcall(HttpService.JSONDecode, HttpService, text)
     if not ok or typeof(data) ~= "table" then return false end
+    Prism._IsLoadingConfig = true
     applyFlags(data)
+    Prism._IsLoadingConfig = false
+    for _, fn in ipairs(Prism._ConfigLoadedCallbacks) do task.spawn(fn, "Imported") end
     return true
 end
 
@@ -11394,6 +11421,7 @@ local LOG_EVERY = {
 -- rest are momentary.
 local NOT_REPLAYED = {
     Set = true, SetKey = true, SetOpen = true, SetLoading = true, SetLayout = true, SetValues = true,
+    SetValue = true,
 }
 
 local function unwrap(v)
@@ -11687,6 +11715,668 @@ function Prism:SetLayout(name)
     for k, v in pairs(defaults) do Prism._defaults[k] = v end
     Prism._switching = false
     return ok
+end
+
+-- ============================================================================
+--  COMPKILLER COMPATIBILITY
+-- ============================================================================
+--  A script written for CompKiller runs on Prism by swapping only its
+--  loadstring URL. Prism recognises it from the calls it makes
+--  (Compkiller.new, Window:DrawTab, Section:AddToggle, Compkiller.newNotify,
+--  Compkiller:ConfigManager ...) and builds the same UI with Prism elements.
+--  Nothing has to be converted by hand.
+--
+--  Covered:
+--    Prism.new{ Name, Keybind, Logo, Scale, TextSize }        -> window
+--    Window:DrawCategory / DrawTab{ Type = "Single" } / DrawContainerTab
+--    Tab:DrawSection{ Name, Position = "left" | "right" }
+--    Section:AddToggle (Risky, Toggles = {...}, DependsOn), AddSlider
+--      (Round, Increment, Type), AddDropdown (Values, Multi, Refresh),
+--      AddButton (Confirm), AddColorPicker, AddTextBox, AddKeybind,
+--      AddLabel, AddParagraph
+--    Element:SetValue / GetValue / SetText / GetText, Dropdown:SetValues /
+--      SetRefresh / Refresh, Paragraph:SetTitle / SetContent / Get*
+--    Element.Link:AddKeybind / AddHelper / AddColorPicker / AddOption
+--    Compkiller.Flags[flag].Value / :GetValue()
+--    Compkiller.newNotify().new{ Icon, Title, Content, Duration }
+--    Compkiller:ConfigManager{ Directory, Config, AutoGameFolder }
+--    Window:DrawUISettings / DrawConfig / DrawKeybindManager -> Prism's
+--      Settings tab (configs, theme, keybinds all live there)
+--    Window:Update, SetMenuKey, Toggle, SetVisible, Watermark,
+--      SetWatermarkVisible, OnUnload, Unload
+--    Compkiller:SetTheme(CompKiller preset), ChangeHighlightColor,
+--      GetTheme, Colors, RefreshCurrentColor, OptimizeMode, SetAllText,
+--      ArmConfirm, GetDate, GetTimeNow, IsStudio, PlaySFX,
+--      _ConfigLoadedCallbacks, _IsLoadingConfig
+--
+--  Accepted but cosmetic only (no Prism equivalent): Loader, Security,
+--  CacheImage, PreloadIcons, CustomIconHighlight, SetSFX, watermark text
+--  entries, keybind Blacklist, Window:Update's Username / Logo / profile.
+--
+--  Prism.Compat is "Compkiller" once a script has used this path.
+-- ============================================================================
+do
+    local Compat = {}
+    Prism.Compat = nil
+
+    local function detected()
+        if Prism.Compat then return end
+        Prism.Compat = "Compkiller"
+        print("[Prism] CompKiller script detected - running it on Prism.")
+    end
+
+    -- Forwards anything the wrapper doesn't define to the Prism object, so
+    -- Prism-only methods (SetLocked, SetVisible, AddSettings...) still work.
+    local function forward(wrapper, target)
+        return setmetatable(wrapper, {
+            __index = function(_, key)
+                local v = target[key]
+                if type(v) == "function" then
+                    return function(selfArg, ...)
+                        if selfArg == wrapper then selfArg = target end
+                        return v(selfArg, ...)
+                    end
+                end
+                return v
+            end,
+        })
+    end
+
+    local function keyName(k)
+        if typeof(k) == "EnumItem" then return k.Name end
+        return k
+    end
+
+    -- Enum.KeyCode[name] throws on an unknown name.
+    local function keyCode(name)
+        if typeof(name) == "EnumItem" then return name end
+        local ok, k = pcall(function() return Enum.KeyCode[name] end)
+        return ok and k or nil
+    end
+
+    local function side(position)
+        return (type(position) == "string" and string.lower(position) == "right") and "Right" or "Left"
+    end
+
+    local autoFlag = 0
+    local function ensureFlag(cfg)
+        if cfg.Flag and cfg.Flag ~= "" then return cfg.Flag end
+        autoFlag += 1
+        cfg.Flag = "CK_Auto_" .. autoFlag
+        return cfg.Flag
+    end
+
+    -- Section ---------------------------------------------------------------
+    local wrapSection
+
+    -- Element.Link: things CompKiller hangs off an element. Prism has no
+    -- inline slot for most of them, so they become rows right under it.
+    local function makeLink(section, el, cfg, kind)
+        local link = {}
+        function link:AddHelper(c)
+            return section:AddLabel({ Name = '<font transparency="0.35">' .. tostring((c or {}).Text or "") .. "</font>" })
+        end
+        function link:AddKeybind(c)
+            c = table.clone(c or {})
+            c.Name = c.Name or ((cfg.Name or "") .. " key")
+            return section:AddKeybind(c)
+        end
+        function link:AddColorPicker(c)
+            c = table.clone(c or {})
+            c.Name = c.Name or ((cfg.Name or "") .. " colour")
+            return section:AddColorPicker(c)
+        end
+        -- An Option is a section attached to an element: Prism's gear panel
+        -- on toggles; anything else just continues in the same section.
+        function link:AddOption()
+            if kind == "Toggle" and el.AddSettings then
+                return wrapSection(el:AddSettings())
+            end
+            return section
+        end
+        link.Add = link.AddOption
+        return link
+    end
+
+    local function wrapElement(section, el, cfg, kind)
+        local w = { Flag = cfg.Flag, Prism = el }
+        w.Link = makeLink(section, el, cfg, kind)
+        function w:SetValue(...) return el:Set(...) end
+        function w:GetValue()
+            if kind == "Keybind" then return keyName(el.Value) end
+            if kind == "ColorPicker" then
+                return { ColorPicker = { Color = el.Value, Transparency = cfg.Transparency or 0 } }
+            end
+            return el.Value
+        end
+        function w:SetText(t) if el.SetName then el:SetName(t) end end
+        function w:GetText() return el.GetName and el:GetName() or cfg.Name end
+        return forward(w, el)
+    end
+
+    local SectionMethods = {}
+    SectionMethods.__index = SectionMethods
+
+    wrapSection = function(prismSection)
+        local s = setmetatable({ Prism = prismSection }, SectionMethods)
+        return s
+    end
+
+    function SectionMethods:AddToggle(cfg)
+        cfg = table.clone(cfg or {})
+        local children = cfg.Toggles
+        if type(children) == "table" and #children > 0 then ensureFlag(cfg) end
+        local el = self.Prism:Toggle({
+            Name = cfg.Name, Flag = cfg.Flag, Default = cfg.Default, Risky = cfg.Risky,
+            Description = cfg.Description, DependsOn = cfg.DependsOn, Callback = cfg.Callback,
+        })
+        local w = wrapElement(self, el, cfg, "Toggle")
+        -- Sub-toggles: shown only while this one is on.
+        if type(children) == "table" then
+            for _, child in ipairs(children) do
+                local c = table.clone(child)
+                c.DependsOn = c.DependsOn or cfg.Flag
+                self:AddToggle(c)
+            end
+        end
+        return w
+    end
+
+    function SectionMethods:AddSlider(cfg)
+        cfg = cfg or {}
+        local increment = cfg.Increment
+        if not increment then
+            local round = tonumber(cfg.Round) or 0
+            increment = round > 0 and 10 ^ -round or 1
+        end
+        local el = self.Prism:Slider({
+            Name = cfg.Name, Flag = cfg.Flag, Min = cfg.Min, Max = cfg.Max, Default = cfg.Default,
+            Increment = increment, Suffix = (cfg.Type and cfg.Type ~= "") and cfg.Type or nil,
+            DependsOn = cfg.DependsOn, Callback = cfg.Callback,
+        })
+        return wrapElement(self, el, cfg, "Slider")
+    end
+
+    function SectionMethods:AddDropdown(cfg)
+        cfg = table.clone(cfg or {})
+        local values = cfg.Values or {}
+        local w
+        local refreshFn = cfg.Refresh
+        local opts = {
+            Name = cfg.Name, Flag = cfg.Flag, Multi = cfg.Multi, Default = cfg.Default,
+            DependsOn = cfg.DependsOn, Callback = cfg.Callback,
+        }
+        if refreshFn then
+            -- CompKiller re-reads the list each time the dropdown opens;
+            -- Prism re-reads a function source on an interval instead.
+            opts.OptionsInterval = 2
+            opts.Options = function()
+                if not refreshFn then return values end
+                local current = w and w.Prism.Value or cfg.Default
+                local ok, newValues, newDefault = pcall(refreshFn, current)
+                if not ok then return values end
+                if type(newValues) == "table" then values = newValues end
+                if newDefault ~= nil and newDefault ~= current and w then
+                    task.defer(function() w.Prism:Set(newDefault) end)
+                end
+                return values
+            end
+        else
+            opts.Options = values
+        end
+        local el = self.Prism:Dropdown(opts)
+        w = wrapElement(self, el, cfg, "Dropdown")
+        function w:SetValues(list)
+            values = list or {}
+            el:Refresh(values, true)
+        end
+        function w:SetRefresh(fn) refreshFn = fn end
+        function w:Refresh()
+            if refreshFn then
+                local ok, newValues, newDefault = pcall(refreshFn, el.Value)
+                if ok then
+                    if type(newValues) == "table" then values = newValues end
+                    el:Refresh(values, true)
+                    if newDefault ~= nil and newDefault ~= el.Value then el:Set(newDefault) end
+                    return
+                end
+            end
+            el:Refresh(values, true)
+        end
+        return w
+    end
+
+    function SectionMethods:AddButton(cfg)
+        cfg = cfg or {}
+        local el = self.Prism:Button({
+            Name = cfg.Name, Callback = cfg.Callback, Confirm = cfg.Confirm,
+            ConfirmText = cfg.ConfirmText, Description = cfg.Description, DependsOn = cfg.DependsOn,
+        })
+        return wrapElement(self, el, cfg, "Button")
+    end
+
+    function SectionMethods:AddColorPicker(cfg)
+        cfg = cfg or {}
+        local cb = cfg.Callback
+        local el = self.Prism:ColorPicker({
+            Name = cfg.Name or "Colour", Flag = cfg.Flag, Default = cfg.Default, DependsOn = cfg.DependsOn,
+            Callback = cb and function(color) cb(color, cfg.Transparency or 0) end or nil,
+        })
+        local w = wrapElement(self, el, cfg, "ColorPicker")
+        function w:SetValue(color, transparency)
+            if transparency then cfg.Transparency = transparency end
+            el:Set(color)
+        end
+        return w
+    end
+
+    function SectionMethods:AddTextBox(cfg)
+        cfg = cfg or {}
+        local cb = cfg.Callback
+        local el = self.Prism:Textbox({
+            Name = cfg.Name, Flag = cfg.Flag, Default = cfg.Default, Placeholder = cfg.Placeholder,
+            Numeric = cfg.Numeric, DependsOn = cfg.DependsOn,
+            -- CompKiller hands back the raw text even for numeric boxes.
+            Callback = cb and function(v) cb(v ~= nil and tostring(v) or "") end or nil,
+        })
+        return wrapElement(self, el, cfg, "TextBox")
+    end
+    SectionMethods.AddTextbox = SectionMethods.AddTextBox
+
+    function SectionMethods:AddKeybind(cfg)
+        cfg = cfg or {}
+        local cb = cfg.Callback
+        -- CompKiller's keybind callback fires when the key is changed, with
+        -- the key's name (or nil when cleared).
+        local el = self.Prism:Keybind({
+            Name = cfg.Name or "Keybind", Flag = cfg.Flag, Default = cfg.Default, DependsOn = cfg.DependsOn,
+            ChangedCallback = cb and function(key) cb(keyName(key)) end or nil,
+        })
+        return wrapElement(self, el, cfg, "Keybind")
+    end
+
+    function SectionMethods:AddLabel(cfg)
+        cfg = type(cfg) == "table" and cfg or { Name = tostring(cfg or "") }
+        local text = cfg.Name or cfg.Text or ""
+        local el = self.Prism:Label(text)
+        local w = { Flag = cfg.Flag, Prism = el }
+        function w:SetText(t) text = t; el:SetText(t) end
+        function w:GetText() return text end
+        function w:SetValue(t) self:SetText(t) end
+        function w:GetValue() return text end
+        w.Link = makeLink(self, el, cfg, "Label")
+        if cfg.Flag and cfg.Flag ~= "" then Compat.labels[cfg.Flag] = w end
+        return forward(w, el)
+    end
+
+    function SectionMethods:AddParagraph(cfg)
+        cfg = cfg or {}
+        local title, content = cfg.Title or "", cfg.Content or ""
+        local el = self.Prism:Paragraph({ Title = title, Content = content, DependsOn = cfg.DependsOn })
+        local w = { Prism = el }
+        function w:SetTitle(t) title = t; el:SetTitle(t) end
+        function w:SetContent(c) content = c; el:SetContent(c) end
+        function w:GetTitle() return title end
+        function w:GetContent() return content end
+        return forward(w, el)
+    end
+
+    -- Prism-native element names keep working on a CompKiller section too.
+    SectionMethods.__index = function(s, key)
+        local own = rawget(SectionMethods, key)
+        if own then return own end
+        local target = rawget(s, "Prism")
+        local v = target and target[key]
+        if type(v) == "function" then
+            return function(selfArg, ...)
+                if selfArg == s then selfArg = target end
+                return v(selfArg, ...)
+            end
+        end
+        return v
+    end
+
+    Compat.labels = {}
+
+    -- Tabs ------------------------------------------------------------------
+    local function wrapTab(prismTab, single)
+        local t = { Prism = prismTab }
+        function t:DrawSection(cfg)
+            cfg = cfg or {}
+            return wrapSection(prismTab:Section({
+                Name = cfg.Name or "",
+                Side = single and "Left" or side(cfg.Position),
+                Icon = cfg.Icon,
+            }))
+        end
+        return forward(t, prismTab)
+    end
+
+    -- Config manager --------------------------------------------------------
+    -- Created before the window in CompKiller scripts; the window picks up
+    -- its folder. Methods run against the window once it exists.
+    local pending = nil -- { Folder, PerGame }
+    local function currentWindow() return Compat.window end
+
+    local function configPath(w, name)
+        return w.ConfigFolder .. "/" .. name .. ".json"
+    end
+
+    function Prism:ConfigManager(cfg)
+        detected()
+        cfg = cfg or {}
+        local dir = cfg.Directory or "BishopHub"
+        if cfg.AutoGameFolder then
+            pending = { Folder = dir, PerGame = true }
+        else
+            pending = { Folder = cfg.Config and (dir .. "/" .. cfg.Config) or dir, PerGame = false }
+        end
+        local cm = { Directory = pending.Folder, EnableNotify = false }
+        local function win() return currentWindow() end
+        local function note(text)
+            if cm.EnableNotify then Prism:Notify({ Title = "Config", Content = text, Type = "Success" }) end
+        end
+        function cm:WriteConfig(c)
+            local w = win()
+            local name = type(c) == "table" and c.Name or c
+            if not w or not name then return false end
+            local ok = w:SaveConfig(name)
+            if ok then note('Create config "' .. name .. '"') end
+            return ok
+        end
+        function cm:LoadConfig(name)
+            local w = win()
+            if not w then return false end
+            local ok = w:LoadConfig(name)
+            if ok then note('Load config "' .. name .. '"') end
+            return ok and true or false
+        end
+        function cm:LoadConfigFromString(json)
+            local w = win()
+            return w and w:ImportConfig(json) or false
+        end
+        function cm:DeleteConfig(name)
+            local w = win()
+            if w then w:DeleteConfig(name); note('Delete config "' .. name .. '"') end
+        end
+        function cm:RenameConfig(old, new)
+            local w = win()
+            return w and w:RenameConfig(old, new) or false
+        end
+        function cm:DuplicateConfig(src, new)
+            local w = win()
+            if not w or not (isfile and readfile and writefile) then return false end
+            if not isfile(configPath(w, src)) or isfile(configPath(w, new)) then return false end
+            writefile(configPath(w, new), readfile(configPath(w, src)))
+            return true
+        end
+        function cm:ConfigExists(name)
+            local w = win()
+            return w ~= nil and isfile ~= nil and isfile(configPath(w, name))
+        end
+        function cm:GetConfigs()
+            local w = win()
+            return w and w:ListConfigs() or {}
+        end
+        function cm:GetConfigCount() return #self:GetConfigs() end
+        function cm:ReadInfo(name)
+            local w = win()
+            local info = w and w:GetConfigInfo(name)
+            if not info then return false end
+            return { Name = name, Author = "", CreatedDate = info.Saved and os.date("%d/%m/%Y", info.Saved) or "" }
+        end
+        function cm:GetFullConfigs()
+            local out = {}
+            for _, name in ipairs(self:GetConfigs()) do
+                local info = self:ReadInfo(name)
+                if info then table.insert(out, info) end
+            end
+            return out
+        end
+        function cm:GetCurrentConfig()
+            local w = win()
+            if not w then return {} end
+            local ok, data = pcall(HttpService.JSONDecode, HttpService, w:ExportConfig())
+            return ok and data or {}
+        end
+        Compat.configManager = cm
+        return cm
+    end
+
+    -- Window ----------------------------------------------------------------
+    local function wrapWindow(win)
+        local W = { Prism = win }
+        local settingsMade = false
+        local function ensureSettings(cfg)
+            if settingsMade then return end
+            settingsMade = true
+            win:SettingsTab({ Name = cfg and cfg.Name, Icon = cfg and cfg.Icon })
+        end
+
+        function W:DrawCategory(cfg)
+            win:Category(type(cfg) == "table" and cfg.Name or tostring(cfg or ""))
+        end
+        function W:DrawTab(cfg)
+            cfg = cfg or {}
+            local single = cfg.Type == "Single"
+            return wrapTab(win:Tab({
+                Name = cfg.Name, Icon = cfg.Icon, Description = cfg.Description,
+                Columns = single and 1 or nil,
+            }), single)
+        end
+        -- A container groups tabs under one entry; Prism lists them under a
+        -- category header instead.
+        function W:DrawContainerTab(cfg)
+            cfg = cfg or {}
+            win:Category(cfg.Name or "")
+            local container = {}
+            function container:DrawTab(c)
+                c = table.clone(c or {})
+                c.Icon = c.Icon or cfg.Icon
+                return W:DrawTab(c)
+            end
+            return container
+        end
+        function W:DrawUISettings(cfg)
+            ensureSettings(cfg)
+            local handle = {}
+            function handle:Init(cb)
+                if type(cb) == "function" then task.delay(3, cb) end
+            end
+            return handle
+        end
+        function W:DrawConfig()
+            ensureSettings()
+            local handle = {}
+            function handle:Init()
+                return { THREAD = nil, Refresh = function() end }
+            end
+            handle.BuildShareCode = function(raw) return raw end
+            return handle
+        end
+        function W:DrawKeybindManager()
+            ensureSettings()
+            return { Refresh = function() end }
+        end
+        function W:DrawSettings() return nil end
+
+        function W:Update(cfg)
+            cfg = cfg or {}
+            if cfg.ExpireDate then pcall(function() win:SetFooter(cfg.ExpireDate) end) end
+        end
+        function W:SetMenuKey(key)
+            local k = keyCode(key)
+            if k then win:SetToggleKey(k) end
+        end
+        function W:Toggle(state)
+            if state == nil then state = not win.Visible end
+            win:SetVisible(state)
+        end
+        function W:SetVisible(state) win:SetVisible(state) end
+        function W:SetWatermarkVisible(state) win:SetWatermark(state and true or false) end
+        function W:Watermark()
+            win:SetWatermark(true)
+            local wm = {}
+            function wm:AddText(c)
+                local entry = { Text = (c or {}).Text }
+                function entry:SetText(t) entry.Text = t end
+                return entry
+            end
+            return wm
+        end
+        return forward(W, win)
+    end
+
+    function Prism.new(cfg)
+        detected()
+        cfg = cfg or {}
+        local opts = {
+            Title = cfg.Name or "Bishop Hub",
+            ToggleKey = (cfg.Keybind and keyCode(cfg.Keybind)) or Enum.KeyCode.Insert,
+        }
+        if pending then
+            opts.ConfigFolder = pending.Folder
+            opts.PerGameConfigs = pending.PerGame
+        end
+        local win = Prism:CreateWindow(opts)
+        Compat.window = win
+        return wrapWindow(win)
+    end
+
+    -- Library-level CompKiller API -----------------------------------------
+    Prism.Scale = { Window = 1, Mobile = 1 }
+    Prism.NotificationsEnabled = true
+    Prism.HideKeybindsUI = false
+    Prism.SFXEnabled = nil
+    Prism.SFXVolume = 0.4
+    Prism.SFXAssets = {}
+    Prism.SFXCategoryEnabled = {}
+
+    -- Notifications: Notify.new{...} returns a toast with CompKiller's
+    -- method names.
+    local notifier = {}
+    function notifier.new(cfg)
+        if Prism.NotificationsEnabled == false then return {} end
+        cfg = cfg or {}
+        local toast = Prism:Notify({
+            Title = cfg.Title, Content = cfg.Content, Icon = cfg.Icon, Duration = cfg.Duration,
+        })
+        local entry = {}
+        function entry:Title(t) toast:SetTitle(t) end
+        function entry:Content(c) toast:SetContent(c) end
+        function entry:SetProgress(p, duration)
+            p = tonumber(p) or 0
+            if p > 1 then p = p / 100 end
+            toast:SetProgress(p, duration)
+        end
+        function entry:Close() toast:Close() end
+        return entry
+    end
+    function Prism.newNotify()
+        detected()
+        return notifier
+    end
+
+    -- CompKiller colour names, read live from Prism's theme. Writing one
+    -- and calling RefreshCurrentColor applies it.
+    local COLOR_KEYS = {
+        Highlight = "Accent", Toggle = "Accent", SwitchColor = "Accent", Accent = "Accent",
+        BGDBColor = "Background", Background = "Background",
+        BlockBackground = "Surface", BlockColor = "Element", DropColor = "Input",
+        MouseEnter = "ElementHover", StrokeColor = "Stroke", HighStrokeColor = "Stroke",
+        LineColor = "Stroke", Risky = "Warning", TextColor = "Text", Text = "Text",
+    }
+    local colorOverrides = {}
+    Prism.Colors = setmetatable({}, {
+        __index = function(_, key)
+            if colorOverrides[key] then return colorOverrides[key] end
+            local themeKey = COLOR_KEYS[key]
+            return themeKey and Theme[themeKey] or nil
+        end,
+        __newindex = function(_, key, value) colorOverrides[key] = value end,
+    })
+    function Prism:GetTheme() return Prism.Colors end
+    function Prism:RefreshCurrentColor()
+        local preset, accent, changed = { Name = "Custom" }, nil, false
+        for key, value in pairs(colorOverrides) do
+            local themeKey = COLOR_KEYS[key]
+            if themeKey == "Accent" then
+                accent = value
+            elseif themeKey and themeKey ~= "Warning" then
+                preset[themeKey] = value
+                changed = true
+            end
+        end
+        table.clear(colorOverrides)
+        if changed then Prism:SetTheme(preset) end
+        if accent then Prism:SetAccent(accent) end
+    end
+    function Prism:ChangeHighlightColor(color) Prism:SetAccent(color) end
+
+    function Prism:OptimizeMode(enabled) Prism.ReduceMotion = enabled and true or false end
+    function Prism:CustomIconHighlight() end
+    function Prism:IsStudio() return RunService:IsStudio() end
+    function Prism:GetDate(t) return os.date("%d/%m/%Y", t and math.floor(t) or nil) end
+    function Prism:GetTimeNow(t) return os.date("%H:%M:%S", t and math.floor(t) or nil) end
+    function Prism:Security() end
+    function Prism:CacheImage(id) return id end
+    function Prism:PreloadIcons() end
+    function Prism:Loader()
+        detected()
+        return { yield = function() end }
+    end
+
+    local SFX_MAP = { Click = "Click", ToggleOpen = "Toggle", Notification = "Notify" }
+    function Prism:PlaySFX(name)
+        if Prism.SFXEnabled == false or Prism.SFXCategoryEnabled[name] == false then return end
+        local mapped = SFX_MAP[name]
+        if mapped then playSound(mapped) end
+    end
+    function Prism:SetSFX(name, id) Prism.SFXAssets[name] = id end
+
+    -- Relabel flagged elements; no argument puts the original names back.
+    local originalNames = {}
+    function Prism:SetAllText(map)
+        if map == nil then
+            for flag, name in pairs(originalNames) do
+                local el = Prism.Flags[flag]
+                if el and el.SetName then el:SetName(name) end
+            end
+            return
+        end
+        for flag, text in pairs(map) do
+            local el = Prism.Flags[flag]
+            if el and el.SetName then
+                if originalNames[flag] == nil then originalNames[flag] = el:GetName() end
+                el:SetName(text)
+            elseif Compat.labels[flag] then
+                Compat.labels[flag]:SetText(text)
+            end
+        end
+    end
+
+    -- Wraps fn in click-again-to-confirm: fn(false) when armed, fn(true)
+    -- on the confirming call, fn(nil) if the window lapses.
+    function Prism:ArmConfirm(fn, window)
+        window = window or 0.6
+        local armedAt = nil
+        return function(...)
+            local now = os.clock()
+            if armedAt and now - armedAt <= window then
+                armedAt = nil
+                return fn(true, ...)
+            end
+            armedAt = now
+            local token = now
+            task.delay(window, function()
+                if armedAt == token then
+                    armedAt = nil
+                    fn(nil)
+                end
+            end)
+            return fn(false, ...)
+        end
+    end
 end
 
 -- ============================================================================
