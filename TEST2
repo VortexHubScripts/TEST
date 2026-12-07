@@ -7074,7 +7074,8 @@ function Prism:CreateWindow(opts)
         local iface = self:_loadInterface() or {}
         local now = os.time()
         local last = tonumber(iface.LastOpen)
-        local skip = iface.Intro == false or (last ~= nil and now - last >= 0 and now - last < 600)
+        local recent = opts.Intro ~= "Always" and last ~= nil and now - last >= 0 and now - last < 600
+        local skip = iface.Intro == false or recent
         if skip and opts.Intro ~= false then
             opts = table.clone(opts)
             opts.Intro = false
@@ -9106,14 +9107,15 @@ do
                 if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
                 if not (self.Visible and snow.Parent) or Prism.ReduceMotion then return end
                 local p = Vector2.new(input.Position.X, input.Position.Y)
-                if input.UserInputType == Enum.UserInputType.MouseButton1 then p = UserInputService:GetMouseLocation() end
+                if input.UserInputType == Enum.UserInputType.MouseButton1 then p = mouseAbsolute() end
                 local ap, as = snow.AbsolutePosition, snow.AbsoluteSize
                 if p.X < ap.X or p.Y < ap.Y or p.X > ap.X + as.X or p.Y > ap.Y + as.Y then return end
+                local ls = self:_layoutScale()
                 for _ = 1, 12 do
                     local a = math.rad(-90 + (math.random() - 0.5) * 150)
                     local sp = 60 + math.random() * 110
                     burst[#burst + 1] = {
-                        inst = fixed(dot(snow, UDim2.fromOffset(p.X - ap.X, p.Y - ap.Y), math.random(2, 4), SNOW, 0.05, 2)),
+                        inst = fixed(dot(snow, UDim2.fromOffset((p.X - ap.X) / ls, (p.Y - ap.Y) / ls), math.random(2, 4), SNOW, 0.05, 2)),
                         x = p.X - ap.X, y = p.Y - ap.Y,
                         vx = math.cos(a) * sp, vy = math.sin(a) * sp,
                         life = 0, ttl = 0.7 + math.random() * 0.5,
@@ -9359,7 +9361,7 @@ do
                 else
                     snow.Visible = true
                     local ap, as = snow.AbsolutePosition, snow.AbsoluteSize
-                    local mouse = UserInputService:GetMouseLocation()
+                    local mouse = mouseAbsolute()
                     local mx, my = (mouse.X - ap.X) / math.max(1, as.X), (mouse.Y - ap.Y) / math.max(1, as.Y)
                     local inside = mx > -0.05 and mx < 1.05 and my > -0.05 and my < 1.05
                     local aspect = as.Y / math.max(1, as.X)
