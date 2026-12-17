@@ -6652,6 +6652,71 @@ do
     end))
 end
 
+-- The wheel over any Prism panel must not also zoom the game camera. With
+-- smooth scroll on, the lists don't take the wheel themselves, and plain
+-- frames never did, so the camera got every notch. A ContextAction bound
+-- above the camera sinks the wheel only while the mouse is over a panel;
+-- the GUI's own wheel events (smooth scroll, the music card's volume) come
+-- before actions and still fire.
+do
+    local ContextActionService = svc("ContextActionService")
+    local GuiService = svc("GuiService")
+
+    -- Does a visible, solid part of this gui object (or its children) sit
+    -- under the point? Images (shadows, glows) don't count, and nothing in
+    -- a clipping frame reaches past it, so those children are skipped.
+    local function solidAt(obj, x, y, shift)
+        if not obj:IsA("GuiObject") then
+            if obj:IsA("Folder") or obj:IsA("ScreenGui") then
+                for _, child in ipairs(obj:GetChildren()) do
+                    if solidAt(child, x, y, shift) then return true end
+                end
+            end
+            return false
+        end
+        if not obj.Visible then return false end
+        -- a faded-out group (a closed popup) isn't there to the eye
+        if obj:IsA("CanvasGroup") and obj.GroupTransparency >= 0.99 then return false end
+        local at, size = obj.AbsolutePosition + shift, obj.AbsoluteSize
+        local inside = x >= at.X and x <= at.X + size.X and y >= at.Y and y <= at.Y + size.Y
+        if inside and (obj.BackgroundTransparency < 0.95 or obj:IsA("ScrollingFrame")
+            or obj:IsA("GuiButton") or obj:IsA("TextBox") or obj:IsA("CanvasGroup")) then
+            return true
+        end
+        if obj.ClipsDescendants and not inside then return false end
+        for _, child in ipairs(obj:GetChildren()) do
+            if solidAt(child, x, y, shift) then return true end
+        end
+        return false
+    end
+
+    local function overPrism()
+        local mouse = UserInputService:GetMouseLocation()
+        local ok, inset = pcall(function() return GuiService:GetGuiInset() end)
+        inset = ok and inset or Vector2.zero
+        for gui in pairs(Prism._roots or {}) do
+            if gui.Parent and gui.Enabled then
+                -- AbsolutePosition counts from under the top bar unless the
+                -- gui ignores it; the mouse always counts from the very top
+                local shift = gui.IgnoreGuiInset and Vector2.zero or inset
+                for _, child in ipairs(gui:GetChildren()) do
+                    if solidAt(child, mouse.X, mouse.Y, shift) then return true end
+                end
+            end
+        end
+        return false
+    end
+
+    pcall(function()
+        ContextActionService:BindActionAtPriority("PrismWheelGuard", function(_, _, input)
+            if input.UserInputType == Enum.UserInputType.MouseWheel and overPrism() then
+                return Enum.ContextActionResult.Sink
+            end
+            return Enum.ContextActionResult.Pass
+        end, false, Enum.ContextActionPriority.High.Value + 100, Enum.UserInputType.MouseWheel)
+    end)
+end
+
 -- A drag on a spring: the frame trails the cursor by a hair and settles.
 -- follow.To(position) moves the goal; follow.Finish(fn) lets it come to
 -- rest and then runs fn (the clamp or the snap).
@@ -14069,7 +14134,7 @@ function Window:SettingsTab(opts)
     overlay:Toggle({
         Name = "Island",
         HideFromList = true,
-        Default = true,
+        Default = false,
         Description = "A pill at the top of the screen: the track that's playing and each bind as you press it. Put the mouse on it for the player.",
         Flag = "Prism_Island",
         Callback = function(on) self:SetIsland(on) end,
@@ -22031,6 +22096,7 @@ function Prism:_unloadAll()
     if Prism.Hud and Prism.Hud.DestroyAll then pcall(Prism.Hud.DestroyAll) end
     for _, w in ipairs(Prism._windows or {}) do pcall(w.Unload, w) end
     for _, c in ipairs(Prism._libConns or {}) do c:Disconnect() end
+    pcall(function() svc("ContextActionService"):UnbindAction("PrismWheelGuard") end)
     for gui in pairs(Prism._roots) do
         if gui.Parent then gui:Destroy() end
     end
