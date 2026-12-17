@@ -9944,7 +9944,9 @@ end
 
 -- Shows or hides one overlay's edit outline and tag.
 function Window:_overlayEditState(o, on)
-    o.Tag.Visible = on
+    -- The accent outline alone marks it as movable; the "Drag to move" tag
+    -- sat on top of the watermark and the music card and is kept hidden.
+    o.Tag.Visible = false
     if on then
         o.Stroke.Color = Theme.Accent
         tween(o.Stroke, 0.2, { Transparency = 0.35 })
@@ -11165,9 +11167,11 @@ end
 -- ============================================================================
 local ISLAND_REST = Vector2.new(228, 30)
 local ISLAND_SLIM = 112 -- resting width with a track on: cover and bars only
-local ISLAND_OPEN = Vector2.new(376, 228)
+local ISLAND_OPEN = Vector2.new(376, 240)
 local ISLAND_FLASH = 1.6
-local ISLAND_CONTROLS_Y = 188
+local ISLAND_CONTROLS_Y = 200
+-- The play button's light: a faint, tight shadow of the accent, not a blob.
+local ISLAND_HALO, ISLAND_HALO_HOVER = 0.82, 0.7
 local WHITE = Color3.new(1, 1, 1)
 
 local function clockText(seconds)
@@ -11314,6 +11318,24 @@ function Window:_buildIsland()
     }, { corner(16) })
     wash:SetAttribute("PrismFixed", true)
 
+    -- A breath of the accent across the top so the card isn't flat grey.
+    bindAccent(new("Frame", {
+        Size = UDim2.fromScale(1, 1),
+        BackgroundColor3 = Theme.Accent,
+        BorderSizePixel = 0,
+        Parent = pill,
+    }, {
+        corner(16),
+        new("UIGradient", {
+            Rotation = 90,
+            Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 0.86),
+                NumberSequenceKeypoint.new(0.6, 1),
+                NumberSequenceKeypoint.new(1, 1),
+            }),
+        }),
+    }), "BackgroundColor3")
+
     -- Resting row -----------------------------------------------------------
     local rest = new("Frame", {
         Size = UDim2.new(1, 0, 0, ISLAND_REST.Y),
@@ -11381,28 +11403,38 @@ function Window:_buildIsland()
         Visible = false,
         Parent = pill,
     })
-    local art = islandArt(player, 92, 12, { Position = UDim2.fromOffset(18, 18) })
+    local art = islandArt(player, 96, 14, { Position = UDim2.fromOffset(20, 20) })
+    -- a hairline round the cover so it sits crisp on the card
+    new("UIStroke", {
+        Color = WHITE,
+        Thickness = 1,
+        Transparency = 0.88,
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+        Parent = art.Parent,
+    }):SetAttribute("PrismFixed", true)
 
-    -- Where it's playing from: live bars, the station, and a like.
-    local _, openBarList = islandBars(player, 4, { Position = UDim2.fromOffset(126, 23) })
+    -- Where it's playing from: live bars and the station, in the accent.
+    local TEXT_X = 134
+    local _, openBarList = islandBars(player, 4, { Position = UDim2.fromOffset(TEXT_X, 27) })
     local source = new("TextLabel", {
-        Position = UDim2.fromOffset(146, 21),
-        Size = UDim2.new(1, -220, 0, 16),
+        Position = UDim2.fromOffset(TEXT_X + 20, 25),
+        Size = UDim2.new(1, -(TEXT_X + 84), 0, 16),
         BackgroundTransparency = 1,
-        FontFace = Fonts.SemiBold,
+        FontFace = Fonts.Bold or Fonts.SemiBold,
         Text = "",
-        TextColor3 = Theme.SubText,
-        TextSize = 11,
+        TextColor3 = Theme.Accent,
+        TextSize = 10,
         TextTruncate = Enum.TextTruncate.AtEnd,
         TextXAlignment = Enum.TextXAlignment.Left,
         Parent = player,
     })
+    bindAccent(source, "TextColor3")
 
     -- A title too long for the card scrolls instead of being cut.
-    local TITLE_AT, ARTIST_AT = UDim2.fromOffset(126, 46), UDim2.fromOffset(126, 75)
+    local TITLE_AT, ARTIST_AT = UDim2.fromOffset(TEXT_X, 47), UDim2.fromOffset(TEXT_X, 75)
     local titleClip = new("Frame", {
         Position = TITLE_AT,
-        Size = UDim2.new(1, -144, 0, 26),
+        Size = UDim2.new(1, -(TEXT_X + 18), 0, 26),
         BackgroundTransparency = 1,
         ClipsDescendants = true,
         Parent = player,
@@ -11420,7 +11452,7 @@ function Window:_buildIsland()
     })
     local artist = new("TextLabel", {
         Position = ARTIST_AT,
-        Size = UDim2.new(1, -144, 0, 16),
+        Size = UDim2.new(1, -(TEXT_X + 18), 0, 16),
         BackgroundTransparency = 1,
         FontFace = Fonts.Regular,
         Text = "",
@@ -11433,8 +11465,8 @@ function Window:_buildIsland()
 
     -- Seek line, full width, with the times underneath.
     local seek = new("TextButton", {
-        Position = UDim2.fromOffset(18, 124),
-        Size = UDim2.new(1, -36, 0, 16),
+        Position = UDim2.fromOffset(20, 130),
+        Size = UDim2.new(1, -40, 0, 16),
         BackgroundTransparency = 1,
         AutoButtonColor = false,
         Text = "",
@@ -11443,9 +11475,9 @@ function Window:_buildIsland()
     local line = new("Frame", {
         AnchorPoint = Vector2.new(0, 0.5),
         Position = UDim2.fromScale(0, 0.5),
-        Size = UDim2.new(1, 0, 0, 3),
+        Size = UDim2.new(1, 0, 0, 4),
         BackgroundColor3 = WHITE,
-        BackgroundTransparency = 0.86,
+        BackgroundTransparency = 0.88,
         BorderSizePixel = 0,
         Parent = seek,
     }, { corner("full") })
@@ -11482,7 +11514,7 @@ function Window:_buildIsland()
         Parent = seek,
     }, { corner(5) })
     local elapsed = new("TextLabel", {
-        Position = UDim2.fromOffset(18, 143),
+        Position = UDim2.fromOffset(20, 150),
         Size = UDim2.fromOffset(40, 12),
         BackgroundTransparency = 1,
         FontFace = Fonts.Medium,
@@ -11494,7 +11526,7 @@ function Window:_buildIsland()
     })
     local total = new("TextLabel", {
         AnchorPoint = Vector2.new(1, 0),
-        Position = UDim2.new(1, -18, 0, 143),
+        Position = UDim2.new(1, -20, 0, 150),
         Size = UDim2.fromOffset(40, 12),
         BackgroundTransparency = 1,
         FontFace = Fonts.Medium,
@@ -11518,11 +11550,11 @@ function Window:_buildIsland()
     end
     local function seekRest()
         bubble.Visible = false
-        Motion.spring(line, { Size = UDim2.new(1, 0, 0, 3) }, 6, 1)
+        Motion.spring(line, { Size = UDim2.new(1, 0, 0, 4) }, 6, 1)
         Motion.spring(seekKnob, { Size = UDim2.fromOffset(0, 0) }, 7, 1)
     end
     seek.MouseEnter:Connect(function()
-        Motion.spring(line, { Size = UDim2.new(1, 0, 0, 5) }, 7, 0.8)
+        Motion.spring(line, { Size = UDim2.new(1, 0, 0, 6) }, 7, 0.8)
         Motion.spring(seekKnob, { Size = UDim2.fromOffset(11, 11) }, 6, 0.5)
     end)
     seek.MouseLeave:Connect(function()
@@ -11550,18 +11582,18 @@ function Window:_buildIsland()
     local halo = bindAccent(new("ImageLabel", {
         AnchorPoint = Vector2.new(0.5, 0.5),
         Position = UDim2.new(0.5, 0, 0, ISLAND_CONTROLS_Y),
-        Size = UDim2.fromOffset(124, 124),
+        Size = UDim2.fromOffset(92, 92),
         BackgroundTransparency = 1,
         Image = "rbxassetid://8992230677",
         ScaleType = Enum.ScaleType.Slice,
         SliceCenter = Rect.new(99, 99, 99, 99),
-        ImageTransparency = 0.62,
+        ImageTransparency = ISLAND_HALO,
         Parent = player,
     }), "ImageColor3")
     local disc = new("TextButton", {
         AnchorPoint = Vector2.new(0.5, 0.5),
         Position = UDim2.new(0.5, 0, 0, ISLAND_CONTROLS_Y),
-        Size = UDim2.fromOffset(54, 54),
+        Size = UDim2.fromOffset(50, 50),
         BackgroundColor3 = Theme.Accent,
         BorderSizePixel = 0,
         AutoButtonColor = false,
@@ -11606,19 +11638,19 @@ function Window:_buildIsland()
     local discOver = false
     disc.MouseEnter:Connect(function()
         discOver = true
-        Motion.spring(disc, { Size = UDim2.fromOffset(59, 59) }, 5, 0.5)
-        tween(halo, 0.2, { ImageTransparency = 0.45 })
+        Motion.spring(disc, { Size = UDim2.fromOffset(54, 54) }, 5, 0.5)
+        tween(halo, 0.2, { ImageTransparency = ISLAND_HALO_HOVER })
     end)
     disc.MouseLeave:Connect(function()
         discOver = false
-        Motion.spring(disc, { Size = UDim2.fromOffset(54, 54) }, 5, 0.8)
-        tween(halo, 0.3, { ImageTransparency = 0.62 })
+        Motion.spring(disc, { Size = UDim2.fromOffset(50, 50) }, 5, 0.8)
+        tween(halo, 0.3, { ImageTransparency = ISLAND_HALO })
     end)
     disc.MouseButton1Down:Connect(function()
-        Motion.spring(disc, { Size = UDim2.fromOffset(47, 47) }, 14, 1)
+        Motion.spring(disc, { Size = UDim2.fromOffset(44, 44) }, 14, 1)
     end)
     disc.MouseButton1Up:Connect(function()
-        local size = discOver and 59 or 54
+        local size = discOver and 54 or 50
         Motion.spring(disc, { Size = UDim2.fromOffset(size, size) }, 5, 0.4)
     end)
 
@@ -11717,7 +11749,7 @@ function Window:_buildIsland()
         if instant and not on then
             Motion.stop(volumeRow)
             volumeRow.Size = UDim2.fromOffset(0, 18)
-            disc.BackgroundTransparency, halo.ImageTransparency = 0, 0.62
+            disc.BackgroundTransparency, halo.ImageTransparency = 0, ISLAND_HALO
             disc.Active = true
             pauseMark.Visible = Music.Playing
             playMark.Visible = not Music.Playing
@@ -11732,7 +11764,7 @@ function Window:_buildIsland()
         end
         Motion.spring(volumeRow, { Size = UDim2.fromOffset(on and VOLUME_WIDTH or 0, 18) }, on and 8 or 10, on and 0.85 or 1)
         tween(disc, on and 0.16 or 0.3, { BackgroundTransparency = on and 1 or 0 })
-        tween(halo, on and 0.16 or 0.3, { ImageTransparency = on and 1 or 0.62 })
+        tween(halo, on and 0.16 or 0.3, { ImageTransparency = on and 1 or ISLAND_HALO })
         disc.Active = not on
         pauseMark.Visible = not on and Music.Playing
         playMark.Visible = not on and not Music.Playing
@@ -11871,7 +11903,7 @@ function Window:_buildIsland()
 
         title.Text = track and track.Title or (Music.Loading and "Finding tracks" or "Nothing playing")
         artist.Text = track and (track.Album and (track.Artist .. "  —  " .. track.Album) or track.Artist) or "Pick a station and press play"
-        source.Text = Music.Station or "Lofi"
+        source.Text = string.upper(Music.Station or "Lofi")
         -- A new track slides its name in.
         if track ~= shownTrack then
             shownTrack = track
@@ -11917,7 +11949,7 @@ function Window:_buildIsland()
         cardScale.Scale = Music.Card.Scale
         restBars.Visible = restBars.Visible and Music.Card.Bars
         openBarList[1].Parent.Visible = Music.Card.Bars
-        source.Position = UDim2.fromOffset(Music.Card.Bars and 146 or 126, 21)
+        source.Position = UDim2.fromOffset(Music.Card.Bars and 154 or 134, 25)
 
         -- Out of the menu it's only there while it has something to say.
         local wanted = self._islandOn and (self.Visible or flashing or track ~= nil or Music.Loading or island.BindsOn > 0)
@@ -13767,7 +13799,7 @@ function Window:SettingsTab(opts)
     look:Toggle({
         Name = "Window Glow",
         HideFromList = true,
-        Default = true,
+        Default = false,
         Description = "A soft halo in your accent colour around the menu.",
         Flag = "Prism_Glow",
         Callback = function(on)
